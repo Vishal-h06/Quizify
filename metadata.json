@@ -1,0 +1,6 @@
+{
+  "name": "Quizify",
+  "description": "Online Quiz Management System with Admin Dashboard, Question Bank, Student Assessment Portal, and Server-Verified Scoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

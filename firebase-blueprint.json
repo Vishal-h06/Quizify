@@ -1,0 +1,356 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public-safe QuizMaster player profile, progression metrics, streaks, badges, friends, and appearance preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "role": { "type": "string", "enum": ["player", "admin"] },
+        "level": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "gamesPlayed": { "type": "integer" },
+        "questionsAnswered": { "type": "integer" },
+        "correctAnswers": { "type": "integer" },
+        "currentStreak": { "type": "integer" },
+        "bestStreak": { "type": "integer" },
+        "streakFreezes": { "type": "integer" },
+        "lastPlayedDate": { "type": "string", "maxLength": 10 },
+        "friendCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "friends": { "type": "array" },
+        "unlockedBadges": { "type": "array" },
+        "settings": { "type": "object" },
+        "isPublicProfile": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "avatarUrl", "role", "level", "xp", "totalPoints", "gamesPlayed", "questionsAnswered", "correctAnswers", "currentStreak", "bestStreak", "streakFreezes", "lastPlayedDate", "friendCode", "friends", "unlockedBadges", "settings", "isPublicProfile", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated private account data (email address) restricted strictly to owner and admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authorized administrator registry record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedAt": { "type": "string", "format": "date-time" },
+        "grantedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "email", "grantedAt", "grantedBy"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "Trivia category definition used across Play Solo, Leaderboard, and Admin.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 60, "pattern": "^[a-z0-9\\-]+$" },
+        "description": { "type": "string", "maxLength": 220 },
+        "icon": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "color": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "active": { "type": "boolean" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "slug", "description", "icon", "color", "active", "order", "createdAt", "updatedAt"]
+    },
+    "Question": {
+      "title": "Question",
+      "description": "Player-safe trivia question without correct answer or explanation.",
+      "type": "object",
+      "properties": {
+        "text": { "type": "string", "minLength": 5, "maxLength": 500 },
+        "options": { "type": "array" },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "points": { "type": "integer" },
+        "imageUrl": { "type": "string", "maxLength": 600 },
+        "active": { "type": "boolean" },
+        "promptHash": { "type": "string", "minLength": 4, "maxLength": 64 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["text", "options", "categoryId", "difficulty", "points", "imageUrl", "active", "promptHash", "createdBy", "createdAt", "updatedAt"]
+    },
+    "QuestionKey": {
+      "title": "QuestionKey",
+      "description": "Isolated secret correct answer index and explanation for a trivia question.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "correctIndex": { "type": "integer" },
+        "explanation": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "correctIndex", "explanation", "updatedAt"]
+    },
+    "AnswerLock": {
+      "title": "AnswerLock",
+      "description": "Immutable player answer lock written before verifying against QuestionKey.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "selectedIndex": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "sessionId", "questionId", "selectedIndex", "createdAt"]
+    },
+    "UserAnswerUnlock": {
+      "title": "UserAnswerUnlock",
+      "description": "Atomic unlock receipt proving a player locked an answer to a specific question.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSessionId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "questionId", "lastSessionId", "unlockedAt"]
+    },
+    "GameSession": {
+      "title": "GameSession",
+      "description": "Completed trivia match record used for Progress stats and recent activity.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["classic", "blitz", "mastery", "survival", "daily", "friends"] },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "categoryName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "score": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "accuracy": { "type": "integer" },
+        "durationSec": { "type": "integer" },
+        "xpEarned": { "type": "integer" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "mode", "categoryId", "categoryName", "score", "correctCount", "incorrectCount", "totalQuestions", "accuracy", "durationSec", "xpEarned", "completedAt"]
+    },
+    "DailyChallenge": {
+      "title": "DailyChallenge",
+      "description": "Scheduled 10-question daily challenge configuration.",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "questionIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["dateKey", "title", "questionIds", "updatedAt"]
+    },
+    "DailyAttempt": {
+      "title": "DailyAttempt",
+      "description": "One-per-day completion record for a player's Today's Challenge.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dateKey": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "score": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "dateKey", "score", "correctCount", "totalQuestions", "completedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public game score record driving All Time, This Week, Today, Friends, and Category leaderboards.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "mode": { "type": "string", "enum": ["classic", "blitz", "mastery", "survival", "daily", "friends"] },
+        "points": { "type": "integer" },
+        "accuracy": { "type": "integer" },
+        "periodDay": { "type": "string", "minLength": 10, "maxLength": 10 },
+        "periodWeek": { "type": "string", "minLength": 7, "maxLength": 10 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "avatarUrl", "categoryId", "mode", "points", "accuracy", "periodDay", "periodWeek", "isPublic", "createdAt"]
+    },
+    "UserStats": {
+      "title": "UserStats",
+      "description": "Per-category accuracy and Mastery mode personal best scores for a player.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryPlayed": { "type": "object" },
+        "categoryCorrect": { "type": "object" },
+        "masteryBest": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "categoryPlayed", "categoryCorrect", "masteryBest", "updatedAt"]
+    },
+    "GameConfig": {
+      "title": "GameConfig",
+      "description": "Global timers and question count settings configurable by administrators.",
+      "type": "object",
+      "properties": {
+        "classicQuestionCount": { "type": "integer" },
+        "classicSecondsPerQuestion": { "type": "integer" },
+        "blitzDurationSeconds": { "type": "integer" },
+        "masteryQuestionCount": { "type": "integer" },
+        "survivalLives": { "type": "integer" },
+        "dailyQuestionCount": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classicQuestionCount", "classicSecondsPerQuestion", "blitzDurationSeconds", "masteryQuestionCount", "survivalLives", "dailyQuestionCount", "updatedAt"]
+    },
+    "CustomQuiz": {
+      "title": "CustomQuiz",
+      "description": "User-created custom quiz metadata, visibility, publication status, timer and review settings, and aggregate metrics.",
+      "type": "object",
+      "properties": {
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "coverImageUrl": { "type": "string", "maxLength": 800 },
+        "categoryId": { "type": "string", "minLength": 1, "maxLength": 60, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "categoryName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "status": { "type": "string", "enum": ["draft", "published"] },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "shareCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[A-Z0-9\\-]+$" },
+        "passingPercentage": { "type": "integer" },
+        "maxAttempts": { "type": "integer" },
+        "questionCount": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "settings": { "type": "object" },
+        "attemptCount": { "type": "integer" },
+        "scorePctSum": { "type": "integer" },
+        "avgScorePct": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["creatorId", "creatorName", "title", "description", "coverImageUrl", "categoryId", "categoryName", "difficulty", "status", "visibility", "shareCode", "passingPercentage", "maxAttempts", "questionCount", "totalPoints", "settings", "attemptCount", "scorePctSum", "avgScorePct", "createdAt", "updatedAt"]
+    },
+    "CustomQuizQuestion": {
+      "title": "CustomQuizQuestion",
+      "description": "Public participant-safe custom quiz question without answer keys or explanations.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "integer" },
+        "type": { "type": "string", "enum": ["multiple_choice", "true_false", "multiple_select", "image_based"] },
+        "text": { "type": "string", "minLength": 2, "maxLength": 1000 },
+        "options": { "type": "array" },
+        "points": { "type": "integer" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "imageUrl": { "type": "string", "maxLength": 800 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "quizId", "creatorId", "order", "type", "text", "options", "points", "difficulty", "imageUrl", "updatedAt"]
+    },
+    "CustomQuizAnswerKey": {
+      "title": "CustomQuizAnswerKey",
+      "description": "Strictly isolated secret correct option indices and explanation for a custom quiz question.",
+      "type": "object",
+      "properties": {
+        "questionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "correctIndices": { "type": "array" },
+        "explanation": { "type": "string", "maxLength": 1000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["questionId", "quizId", "creatorId", "correctIndices", "explanation", "updatedAt"]
+    },
+    "CustomQuizSubmission": {
+      "title": "CustomQuizSubmission",
+      "description": "Immutable participant submission proof created atomically before server-side grading.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "questionCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "quizId", "questionCount", "createdAt"]
+    },
+    "CustomQuizUnlock": {
+      "title": "CustomQuizUnlock",
+      "description": "Atomic unlock receipt authorizing server-side grading against isolated custom quiz answer keys.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "lastSubmissionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "unlockedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "quizId", "lastSubmissionId", "unlockedAt"]
+    },
+    "CustomQuizAttempt": {
+      "title": "CustomQuizAttempt",
+      "description": "Immutable server-scored custom quiz attempt driving analytics, quiz leaderboards, and CSV exports.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "participantName": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "participantAvatar": { "type": "string", "maxLength": 500 },
+        "quizId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "quizTitle": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "creatorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "score": { "type": "integer" },
+        "maxScore": { "type": "integer" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "totalQuestions": { "type": "integer" },
+        "percentage": { "type": "integer" },
+        "passed": { "type": "boolean" },
+        "durationSec": { "type": "integer" },
+        "leaderboardEnabled": { "type": "boolean" },
+        "questionResults": { "type": "array" },
+        "completedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "participantName", "participantAvatar", "quizId", "quizTitle", "creatorId", "score", "maxScore", "correctCount", "incorrectCount", "totalQuestions", "percentage", "passed", "durationSec", "leaderboardEnabled", "questionResults", "completedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "#/entities/UserProfile" }, "description": "Public-safe player profiles and preferences." },
+    "/userPrivate/{userId}": { "schema": { "$ref": "#/entities/UserPrivate" }, "description": "Owner/admin-only private account data (email)." },
+    "/admins/{userId}": { "schema": { "$ref": "#/entities/AdminRecord" }, "description": "Authorized admin role registry." },
+    "/categories/{categoryId}": { "schema": { "$ref": "#/entities/Category" }, "description": "Trivia categories." },
+    "/questions/{questionId}": { "schema": { "$ref": "#/entities/Question" }, "description": "Player-safe trivia questions." },
+    "/questionKeys/{questionId}": { "schema": { "$ref": "#/entities/QuestionKey" }, "description": "Isolated secret correct answers and explanations." },
+    "/answerLocks/{lockId}": { "schema": { "$ref": "#/entities/AnswerLock" }, "description": "Immutable per-question answer locks." },
+    "/userAnswerUnlocks/{unlockId}": { "schema": { "$ref": "#/entities/UserAnswerUnlock" }, "description": "Atomic unlock receipts for verified answer checks." },
+    "/gameSessions/{sessionId}": { "schema": { "$ref": "#/entities/GameSession" }, "description": "Completed match history records." },
+    "/dailyChallenges/{dateKey}": { "schema": { "$ref": "#/entities/DailyChallenge" }, "description": "Scheduled daily challenges." },
+    "/dailyAttempts/{attemptId}": { "schema": { "$ref": "#/entities/DailyAttempt" }, "description": "One-per-day completion records." },
+    "/leaderboardEntries/{entryId}": { "schema": { "$ref": "#/entities/LeaderboardEntry" }, "description": "Public leaderboard score records." },
+    "/userStats/{userId}": { "schema": { "$ref": "#/entities/UserStats" }, "description": "Per-category accuracy and Mastery best scores." },
+    "/gameConfig/{configId}": { "schema": { "$ref": "#/entities/GameConfig" }, "description": "Admin-managed game timers and rules." },
+    "/customQuizzes/{quizId}": { "schema": { "$ref": "#/entities/CustomQuiz" }, "description": "User-created custom quizzes, drafts, settings, and share codes." },
+    "/customQuizzes/{quizId}/questions/{questionId}": { "schema": { "$ref": "#/entities/CustomQuizQuestion" }, "description": "Participant-safe custom quiz questions without answer keys." },
+    "/customQuizzes/{quizId}/answerKeys/{questionId}": { "schema": { "$ref": "#/entities/CustomQuizAnswerKey" }, "description": "Isolated secret answer keys for custom quiz questions." },
+    "/customQuizSubmissions/{submissionId}": { "schema": { "$ref": "#/entities/CustomQuizSubmission" }, "description": "Immutable submission proof written prior to server grading." },
+    "/customQuizUnlocks/{unlockId}": { "schema": { "$ref": "#/entities/CustomQuizUnlock" }, "description": "Atomic unlock receipt authorizing server-side grading." },
+    "/customQuizAttempts/{attemptId}": { "schema": { "$ref": "#/entities/CustomQuizAttempt" }, "description": "Immutable server-scored custom quiz attempts for analytics and leaderboards." }
+  }
+}

@@ -1,0 +1,360 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fredoka", ui-rounded, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* ============================================================================
+   SEMANTIC THEME TOKENS (10 Colour Themes x Dark / Light Mode)
+   Default: Forest Dark — #07140F background, #12251D cards, #E8E4D5 borders,
+   #FFF8E7 headings, #E4E9E4 body, #AAB8AE secondary, #B5C2B8 muted labels.
+   ============================================================================ */
+:root {
+  --qm-bg: #f4f6ef;
+  --qm-dot: rgba(15, 36, 26, 0.11);
+  --qm-surface: #ffffff;
+  --qm-surface-alt: #edf1e8;
+  --qm-border: #172e22;
+  --qm-border-subtle: rgba(23, 46, 34, 0.24);
+  --qm-shadow: rgba(17, 36, 26, 0.85);
+  --qm-heading: #0b1b13;
+  --qm-text: #162a20;
+  --qm-secondary: #395043;
+  --qm-muted: #455c4f;
+  --qm-primary: #15804d;
+  --qm-primary-hover: #116940;
+  --qm-primary-ink: #ffffff;
+  --qm-green: #20bf78;
+  --qm-yellow: #ffe681;
+  --qm-yellow-ink: #17150a;
+  --qm-blue: #60a5fa;
+  --qm-orange: #fb923c;
+  --qm-purple: #c084fc;
+  --qm-pink: #f472b6;
+}
+
+.dark {
+  --qm-bg: #07140f;
+  --qm-dot: rgba(232, 228, 213, 0.1);
+  --qm-surface: #12251d;
+  --qm-surface-alt: #192d24;
+  --qm-border: #e8e4d5;
+  --qm-border-subtle: rgba(232, 228, 213, 0.28);
+  --qm-shadow: rgba(0, 0, 0, 0.72);
+  --qm-heading: #fff8e7;
+  --qm-text: #e4e9e4;
+  --qm-secondary: #aab8ae;
+  --qm-muted: #b5c2b8;
+  --qm-primary: #168a54;
+  --qm-primary-hover: #1aa061;
+  --qm-primary-ink: #ffffff;
+  --qm-green: #20bf78;
+  --qm-yellow: #ffe681;
+  --qm-yellow-ink: #17150a;
+  --qm-blue: #60a5fa;
+  --qm-orange: #fb923c;
+  --qm-purple: #c084fc;
+  --qm-pink: #f472b6;
+}
+
+/* 1. Forest (default) */
+[data-theme="forest"].dark {
+  --qm-bg: #07140f;
+  --qm-surface: #12251d;
+  --qm-surface-alt: #192d24;
+  --qm-primary: #168a54;
+  --qm-primary-hover: #1aa061;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="forest"]:not(.dark) {
+  --qm-bg: #f4f6ef;
+  --qm-primary: #15804d;
+  --qm-primary-hover: #116940;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 2. Ocean */
+[data-theme="ocean"].dark {
+  --qm-bg: #07131f;
+  --qm-surface: #102336;
+  --qm-surface-alt: #173049;
+  --qm-secondary: #a8c0d6;
+  --qm-muted: #b4c9dd;
+  --qm-primary: #0284c7;
+  --qm-primary-hover: #0369a1;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="ocean"]:not(.dark) {
+  --qm-bg: #eef5fb;
+  --qm-border: #10253a;
+  --qm-primary: #0369a1;
+  --qm-primary-hover: #075985;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 3. Sunset */
+[data-theme="sunset"].dark {
+  --qm-bg: #180d10;
+  --qm-surface: #29161b;
+  --qm-surface-alt: #361e24;
+  --qm-secondary: #d4b6bc;
+  --qm-muted: #dec4c9;
+  --qm-primary: #c2410c;
+  --qm-primary-hover: #ea580c;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="sunset"]:not(.dark) {
+  --qm-bg: #fdf3ee;
+  --qm-border: #331914;
+  --qm-primary: #c2410c;
+  --qm-primary-hover: #9a3412;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 4. Grape */
+[data-theme="grape"].dark {
+  --qm-bg: #120d1f;
+  --qm-surface: #1f1734;
+  --qm-surface-alt: #2a2045;
+  --qm-secondary: #bfb6da;
+  --qm-muted: #cbc3e3;
+  --qm-primary: #7e22ce;
+  --qm-primary-hover: #9333ea;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="grape"]:not(.dark) {
+  --qm-bg: #f5f1fc;
+  --qm-border: #251742;
+  --qm-primary: #7e22ce;
+  --qm-primary-hover: #6b21a8;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 5. Amber */
+[data-theme="amber"].dark {
+  --qm-bg: #171108;
+  --qm-surface: #271e10;
+  --qm-surface-alt: #352916;
+  --qm-secondary: #d2c2a7;
+  --qm-muted: #dcd0b9;
+  --qm-primary: #b45309;
+  --qm-primary-hover: #d97706;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="amber"]:not(.dark) {
+  --qm-bg: #fbf6ea;
+  --qm-border: #2e2108;
+  --qm-primary: #b45309;
+  --qm-primary-hover: #92400e;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 6. Bubblegum */
+[data-theme="bubblegum"].dark {
+  --qm-bg: #1b0c17;
+  --qm-surface: #2c1626;
+  --qm-surface-alt: #3b1e33;
+  --qm-secondary: #d9b5ce;
+  --qm-muted: #e3c4da;
+  --qm-primary: #be185d;
+  --qm-primary-hover: #db2777;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="bubblegum"]:not(.dark) {
+  --qm-bg: #fdf1f7;
+  --qm-border: #381329;
+  --qm-primary: #be185d;
+  --qm-primary-hover: #9d174d;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 7. Lime */
+[data-theme="lime"].dark {
+  --qm-bg: #0e1609;
+  --qm-surface: #1a2711;
+  --qm-surface-alt: #243518;
+  --qm-secondary: #b7cba5;
+  --qm-muted: #c5d6b6;
+  --qm-primary: #4d7c0f;
+  --qm-primary-hover: #65a30d;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="lime"]:not(.dark) {
+  --qm-bg: #f4f9ea;
+  --qm-border: #1e2d0c;
+  --qm-primary: #4d7c0f;
+  --qm-primary-hover: #3f6212;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 8. Lagoon */
+[data-theme="lagoon"].dark {
+  --qm-bg: #071617;
+  --qm-surface: #10282a;
+  --qm-surface-alt: #17373a;
+  --qm-secondary: #a2c9cb;
+  --qm-muted: #b2d4d6;
+  --qm-primary: #0f766e;
+  --qm-primary-hover: #0d9488;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="lagoon"]:not(.dark) {
+  --qm-bg: #edf8f8;
+  --qm-border: #0e2e30;
+  --qm-primary: #0f766e;
+  --qm-primary-hover: #115e59;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 9. Lemon */
+[data-theme="lemon"].dark {
+  --qm-bg: #151509;
+  --qm-surface: #242412;
+  --qm-surface-alt: #323219;
+  --qm-secondary: #cecca6;
+  --qm-muted: #dad8b8;
+  --qm-primary: #a16207;
+  --qm-primary-hover: #ca8a04;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="lemon"]:not(.dark) {
+  --qm-bg: #fcfbea;
+  --qm-border: #2a280a;
+  --qm-primary: #a16207;
+  --qm-primary-hover: #854d0e;
+  --qm-primary-ink: #ffffff;
+}
+
+/* 10. Cherry */
+[data-theme="cherry"].dark {
+  --qm-bg: #190b0f;
+  --qm-surface: #2b141a;
+  --qm-surface-alt: #3a1c24;
+  --qm-secondary: #d7b2bc;
+  --qm-muted: #e2c2cb;
+  --qm-primary: #be123c;
+  --qm-primary-hover: #e11d48;
+  --qm-primary-ink: #ffffff;
+}
+[data-theme="cherry"]:not(.dark) {
+  --qm-bg: #fdf1f3;
+  --qm-border: #361019;
+  --qm-primary: #be123c;
+  --qm-primary-hover: #9f1239;
+  --qm-primary-ink: #ffffff;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--qm-bg);
+    color: var(--qm-text);
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  input,
+  textarea,
+  select {
+    color: var(--qm-text);
+  }
+
+  option {
+    background-color: var(--qm-surface);
+    color: var(--qm-text);
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--qm-muted);
+    opacity: 1;
+  }
+}
+
+/* Placed in @layer components so Tailwind utility classes (bg-[#20BF78], bg-[#FFE681], etc.)
+   ALWAYS win cleanly over default component backgrounds and text colors! */
+@layer components {
+  .qm-canvas {
+    background-color: var(--qm-bg);
+    background-image: radial-gradient(var(--qm-dot) 1.4px, transparent 1.4px);
+    background-size: 22px 22px;
+    color: var(--qm-text);
+  }
+
+  .qm-card {
+    background-color: var(--qm-surface);
+    color: var(--qm-text);
+    border: 2px solid var(--qm-border);
+    box-shadow: 0 5px 0 var(--qm-shadow);
+    border-radius: 1.5rem;
+  }
+
+  .qm-card-soft {
+    background-color: var(--qm-surface);
+    color: var(--qm-text);
+    border: 1.5px solid var(--qm-border-subtle);
+    border-radius: 1.25rem;
+  }
+
+  .qm-btn-tactile {
+    border: 2px solid var(--qm-border);
+    box-shadow: 0 4px 0 var(--qm-shadow);
+    transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .qm-btn-tactile:hover:not(:disabled) {
+    transform: translateY(-2px);
+    box-shadow: 0 6px 0 var(--qm-shadow);
+  }
+
+  .qm-btn-tactile:active:not(:disabled) {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 var(--qm-shadow);
+  }
+
+  .qm-card-press {
+    transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .qm-card-press:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 0 var(--qm-shadow);
+  }
+
+  .qm-card-press:active {
+    transform: translateY(2px);
+    box-shadow: 0 2px 0 var(--qm-shadow);
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qm-btn-tactile,
+  .qm-card-press {
+    transition: none;
+    transform: none !important;
+  }
+}
