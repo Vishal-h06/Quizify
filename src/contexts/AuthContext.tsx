@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   onAuthStateChanged,
@@ -81,98 +81,112 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   });
   const [guestAvatar, setGuestAvatar] = useState<string>(PRESET_AVATARS[0].url);
 
-  const ensureUserDocuments = useCallback(async (user: User): Promise<UserProfile | null> => {
+  const pendingProfileLoadsRef = useRef<Map<string, Promise<UserProfile | null>>>(new Map());
+
+  const ensureUserDocuments = useCallback((user: User): Promise<UserProfile | null> => {
     if (!isFirebaseConfigured || !user.emailVerified) {
-      return null;
+      return Promise.resolve(null);
     }
     const uid = user.uid;
-    const isBootstrap = (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-    const userRef = doc(db, 'users', uid);
-    const snap = await getDoc(userRef);
+    const existingPromise = pendingProfileLoadsRef.current.get(uid);
+    if (existingPromise) {
+      return existingPromise;
+    }
 
-    if (snap.exists()) {
-      const existing = snap.data() as UserProfile;
-      // Ensure bootstrap admin has admin record + role
-      if (isBootstrap) {
-        const adminRef = doc(db, 'admins', uid);
-        const adminSnap = await getDoc(adminRef);
-        if (!adminSnap.exists()) {
-          await setDoc(adminRef, {
-            uid,
-            email: user.email || BOOTSTRAP_ADMIN_EMAIL,
-            grantedAt: serverTimestamp(),
-            grantedBy: 'bootstrap',
-          });
+    const task = (async (): Promise<UserProfile | null> => {
+      const isBootstrap = (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+      const userRef = doc(db, 'users', uid);
+      const snap = await getDoc(userRef);
+
+      if (snap.exists()) {
+        const existing = snap.data() as UserProfile;
+        if (isBootstrap) {
+          const adminRef = doc(db, 'admins', uid);
+          const adminSnap = await getDoc(adminRef);
+          if (!adminSnap.exists()) {
+            await setDoc(adminRef, {
+              uid,
+              email: (user.email || BOOTSTRAP_ADMIN_EMAIL).slice(0, 160),
+              grantedAt: serverTimestamp(),
+              grantedBy: 'bootstrap',
+            });
+          }
+          if (existing.role !== 'admin') {
+            await updateDoc(userRef, { role: 'admin', updatedAt: serverTimestamp() });
+            return { ...existing, role: 'admin' };
+          }
         }
-        if (existing.role !== 'admin') {
-          await updateDoc(userRef, { role: 'admin', updatedAt: serverTimestamp() });
-          return { ...existing, role: 'admin' };
-        }
+        return existing;
       }
-      return existing;
-    }
 
-    const baseName =
-      (user.displayName || (user.email ? user.email.split('@')[0] : 'Player'))
-        .replace(/[^a-zA-Z0-9 _.-]/g, '')
-        .trim()
-        .slice(0, 28) || 'Trivia Player';
-    const avatar = sanitizeImageUrl(user.photoURL || '') || PRESET_AVATARS[0].url;
-    const friendCode = generateFriendCode(uid);
+      const baseName =
+        (user.displayName || (user.email ? user.email.split('@')[0] : 'Player'))
+          .replace(/[^a-zA-Z0-9 _.-]/g, '')
+          .trim()
+          .slice(0, 28) || 'Trivia Player';
+      const rawAvatar = sanitizeImageUrl(user.photoURL || '');
+      const avatar = (rawAvatar && rawAvatar.length <= 500 ? rawAvatar : '') || PRESET_AVATARS[0].url;
+      const friendCode = generateFriendCode(uid);
 
-    const newProfile: UserProfile = {
-      uid,
-      username: baseName.length >= 2 ? baseName : `${baseName}01`,
-      avatarUrl: avatar,
-      role: isBootstrap ? 'admin' : 'player',
-      level: 1,
-      xp: 0,
-      totalPoints: 0,
-      gamesPlayed: 0,
-      questionsAnswered: 0,
-      correctAnswers: 0,
-      currentStreak: 0,
-      bestStreak: 0,
-      streakFreezes: 1,
-      lastPlayedDate: '',
-      friendCode,
-      friends: [],
-      unlockedBadges: [],
-      settings: DEFAULT_SETTINGS,
-      isPublicProfile: true,
-    };
-
-    await setDoc(userRef, {
-      ...newProfile,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await setDoc(doc(db, 'userPrivate', uid), {
-      uid,
-      email: (user.email || '').slice(0, 160),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
-
-    await setDoc(doc(db, 'userStats', uid), {
-      uid,
-      categoryPlayed: {},
-      categoryCorrect: {},
-      masteryBest: {},
-      updatedAt: serverTimestamp(),
-    });
-
-    if (isBootstrap) {
-      await setDoc(doc(db, 'admins', uid), {
+      const newProfile: UserProfile = {
         uid,
-        email: user.email || BOOTSTRAP_ADMIN_EMAIL,
-        grantedAt: serverTimestamp(),
-        grantedBy: 'bootstrap',
-      });
-    }
+        username: baseName.length >= 2 ? baseName : `${baseName}01`,
+        avatarUrl: avatar,
+        role: isBootstrap ? 'admin' : 'player',
+        level: 1,
+        xp: 0,
+        totalPoints: 0,
+        gamesPlayed: 0,
+        questionsAnswered: 0,
+        correctAnswers: 0,
+        currentStreak: 0,
+        bestStreak: 0,
+        streakFreezes: 1,
+        lastPlayedDate: '',
+        friendCode,
+        friends: [],
+        unlockedBadges: [],
+        settings: DEFAULT_SETTINGS,
+        isPublicProfile: true,
+      };
 
-    return newProfile;
+      await setDoc(userRef, {
+        ...newProfile,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'userPrivate', uid), {
+        uid,
+        email: (user.email || '').slice(0, 160),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      await setDoc(doc(db, 'userStats', uid), {
+        uid,
+        categoryPlayed: {},
+        categoryCorrect: {},
+        masteryBest: {},
+        updatedAt: serverTimestamp(),
+      });
+
+      if (isBootstrap) {
+        await setDoc(doc(db, 'admins', uid), {
+          uid,
+          email: (user.email || BOOTSTRAP_ADMIN_EMAIL).slice(0, 160),
+          grantedAt: serverTimestamp(),
+          grantedBy: 'bootstrap',
+        });
+      }
+
+      return newProfile;
+    })().finally(() => {
+      pendingProfileLoadsRef.current.delete(uid);
+    });
+
+    pendingProfileLoadsRef.current.set(uid, task);
+    return task;
   }, []);
 
   const refreshProfile = useCallback(async () => {
