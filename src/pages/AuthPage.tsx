@@ -10,6 +10,10 @@ type AuthMode = 'login' | 'signup' | 'forgot';
 
 function mapAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || '';
+  if (code === 'auth/unauthorized-domain') {
+    const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+    return `Domain "${host}" is not authorized for Firebase Authentication in project "${firebaseProjectId || 'your project'}". Add "${host}" under Authentication -> Settings -> Authorized domains in Firebase Console.`;
+  }
   if (code === 'auth/operation-not-allowed') {
     return `Email/Password sign-in is not yet enabled in Firebase Console (${firebaseProjectId || 'your project'}). Enable it under Authentication -> Sign-in method, or use Google Sign-In below.`;
   }
@@ -19,6 +23,7 @@ function mapAuthError(err: unknown): string {
   }
   if (code === 'auth/weak-password') return 'Choose a password with at least 6 characters.';
   if (code === 'auth/popup-closed-by-user') return 'Google Sign-In window was closed before completing.';
+  if (code === 'auth/popup-blocked') return 'Sign-in popup was blocked by your browser. Allow popups for this site and try again.';
   return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
 }
 
@@ -138,8 +143,18 @@ export function AuthPage({ mode }: { mode: AuthMode }) {
           </div>
 
           {errorMsg && (
-            <div className="mb-4 p-3.5 rounded-2xl bg-[#FB7185]/20 border-2 border-[#FB7185] text-sm font-medium text-[var(--qm-heading)]">
-              {errorMsg}
+            <div className="mb-4 p-3.5 rounded-2xl bg-[#FB7185]/20 border-2 border-[#FB7185] text-sm font-medium text-[var(--qm-heading)] space-y-2">
+              <p>{errorMsg}</p>
+              {errorMsg.includes('Authorized domains') && firebaseProjectId && (
+                <a
+                  href={`https://console.firebase.google.com/project/${firebaseProjectId}/authentication/settings`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-block text-xs font-bold text-[#60A5FA] underline"
+                >
+                  Open Firebase Authorized Domains →
+                </a>
+              )}
             </div>
           )}
 
