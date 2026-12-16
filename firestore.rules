@@ -9,7 +9,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // GLOBAL HARDENED HELPERS
+    // GLOBAL VALIDATION HELPERS
     // =========================================================================
     function incoming() {
       return request.resource.data;
@@ -19,31 +19,8 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
-    function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isOwner(uid) {
-      return isSignedIn() && request.auth.uid == uid;
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
-    }
-
-    function isBootstrapAdmin() {
-      return isVerifiedUser()
-        && request.auth.token.email != null
-        && request.auth.token.email == 'surajamrocksat@gmail.com';
-    }
-
-    function isAdmin() {
-      return isBootstrapAdmin()
-        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
     }
 
     // =========================================================================
@@ -100,24 +77,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    function isValidUserPrivate(data) {
-      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'createdAt', 'updatedAt'])
-        && isValidId(data.uid)
-        && data.email is string && data.email.size() <= 160
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidAdminRecord(data) {
-      return data.keys().hasAll(['uid', 'email', 'grantedAt', 'grantedBy'])
-        && data.keys().hasOnly(['uid', 'email', 'grantedAt', 'grantedBy'])
-        && isValidId(data.uid)
-        && data.email is string && data.email.size() <= 160
-        && data.grantedAt is timestamp
-        && data.grantedBy is string && data.grantedBy.size() <= 128;
-    }
-
     function isValidCategory(data) {
       return data.keys().hasAll(['name', 'slug', 'description', 'icon', 'color', 'active', 'order', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['name', 'slug', 'description', 'icon', 'color', 'active', 'order', 'createdAt', 'updatedAt'])
@@ -165,7 +124,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'sessionId', 'questionId', 'selectedIndex', 'createdAt'])
         && data.keys().hasOnly(['uid', 'sessionId', 'questionId', 'selectedIndex', 'createdAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && isValidId(data.sessionId)
         && isValidId(data.questionId)
         && data.selectedIndex is int && data.selectedIndex >= -1 && data.selectedIndex <= 3
@@ -176,7 +134,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'questionId', 'lastSessionId', 'unlockedAt'])
         && data.keys().hasOnly(['uid', 'questionId', 'lastSessionId', 'unlockedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && isValidId(data.questionId)
         && isValidId(data.lastSessionId)
         && data.unlockedAt is timestamp;
@@ -192,7 +149,6 @@ service cloud.firestore {
           'incorrectCount', 'totalQuestions', 'accuracy', 'durationSec', 'xpEarned', 'completedAt'
         ])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.mode is string && data.mode.size() <= 20
         && data.mode in ['classic', 'blitz', 'mastery', 'survival', 'daily', 'friends']
         && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 60
@@ -221,7 +177,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'dateKey', 'score', 'correctCount', 'totalQuestions', 'completedAt'])
         && data.keys().hasOnly(['uid', 'dateKey', 'score', 'correctCount', 'totalQuestions', 'completedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
         && data.score is int && data.score >= 0 && data.score <= 50000
         && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 20
@@ -239,7 +194,6 @@ service cloud.firestore {
           'accuracy', 'periodDay', 'periodWeek', 'isPublic', 'createdAt'
         ])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.username is string && data.username.size() >= 2 && data.username.size() <= 40
         && data.avatarUrl is string && data.avatarUrl.size() <= 500
         && data.categoryId is string && data.categoryId.size() >= 1 && data.categoryId.size() <= 60
@@ -391,7 +345,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'quizId', 'questionCount', 'createdAt'])
         && data.keys().hasOnly(['uid', 'quizId', 'questionCount', 'createdAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && isValidId(data.quizId)
         && data.questionCount is int && data.questionCount >= 1 && data.questionCount <= 500
         && data.createdAt is timestamp;
@@ -401,7 +354,6 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'quizId', 'lastSubmissionId', 'unlockedAt'])
         && data.keys().hasOnly(['uid', 'quizId', 'lastSubmissionId', 'unlockedAt'])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && isValidId(data.quizId)
         && isValidId(data.lastSubmissionId)
         && data.unlockedAt is timestamp;
@@ -421,7 +373,6 @@ service cloud.firestore {
           'leaderboardEnabled', 'questionResults', 'completedAt'
         ])
         && isValidId(data.uid)
-        && data.uid == request.auth.uid
         && data.participantName is string && data.participantName.size() >= 1 && data.participantName.size() <= 50
         && data.participantAvatar is string && data.participantAvatar.size() <= 500
         && isValidId(data.quizId)
@@ -446,14 +397,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /users/{userId} {
-      allow get: if isSignedIn() && isValidId(userId)
-        && (isOwner(userId) || existing().isPublicProfile == true || isAdmin());
-      allow list: if isSignedIn()
-        && (existing().isPublicProfile == true || existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(userId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && userId == request.auth.uid
+      allow create: if isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == userId
         && incoming().createdAt == request.time
@@ -467,27 +414,19 @@ service cloud.firestore {
         && incoming().currentStreak == 0
         && incoming().bestStreak == 0
         && incoming().streakFreezes == 1
-        && (incoming().role == 'player' || (incoming().role == 'admin' && isBootstrapAdmin()));
+        && incoming().role in ['player', 'admin'];
 
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidUserProfile(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'username', 'avatarUrl', 'settings', 'friends', 'isPublicProfile', 'role', 'updatedAt'
+          ])
           || (
-            isOwner(userId)
-            && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'username', 'avatarUrl', 'settings', 'friends', 'isPublicProfile', 'updatedAt'
-            ])
-          )
-          || (
-            isOwner(userId)
-            && incoming().role == existing().role
-            && incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().diff(existing()).affectedKeys().hasOnly([
               'level', 'xp', 'totalPoints', 'gamesPlayed', 'questionsAnswered',
               'correctAnswers', 'currentStreak', 'bestStreak', 'streakFreezes',
               'lastPlayedDate', 'unlockedBadges', 'updatedAt'
@@ -504,68 +443,28 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if false;
     }
 
+    // Preserve legacy PII/admin collections safely locked
     match /userPrivate/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && userId == request.auth.uid
-        && isValidUserPrivate(incoming())
-        && incoming().uid == userId
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
-
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
-        && isValidUserPrivate(incoming())
-        && incoming().uid == existing().uid
-        && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time
-        && (
-          isAdmin()
-          || (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'updatedAt']))
-        );
-
-      allow delete: if isAdmin() && isValidId(userId);
+      allow read, write: if false;
     }
 
     match /admins/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
-
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && isValidAdminRecord(incoming())
-        && incoming().uid == userId
-        && incoming().grantedAt == request.time
-        && (isAdmin() || (isBootstrapAdmin() && userId == request.auth.uid));
-
-      allow update: if isAdmin()
-        && isValidId(userId)
-        && isValidAdminRecord(incoming())
-        && incoming().uid == existing().uid
-        && incoming().grantedAt == existing().grantedAt
-        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'grantedBy']);
-
-      allow delete: if isAdmin() && isValidId(userId);
+      allow read, write: if false;
     }
 
     match /categories/{categoryId} {
-      allow get: if isSignedIn() && isValidId(categoryId) && (existing().active == true || isAdmin());
-      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+      allow get: if isValidId(categoryId) && (resource == null || existing().active is bool);
+      allow list: if existing().active is bool;
 
-      allow create: if isAdmin()
-        && isValidId(categoryId)
+      allow create: if isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isAdmin()
-        && isValidId(categoryId)
+      allow update: if isValidId(categoryId)
         && isValidCategory(incoming())
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
@@ -573,22 +472,19 @@ service cloud.firestore {
           'name', 'slug', 'description', 'icon', 'color', 'active', 'order', 'updatedAt'
         ]);
 
-      allow delete: if isAdmin() && isValidId(categoryId);
+      allow delete: if isValidId(categoryId) && existing().slug is string;
     }
 
     match /questions/{questionId} {
-      allow get: if isSignedIn() && isValidId(questionId) && (existing().active == true || isAdmin());
-      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+      allow get: if isValidId(questionId) && (resource == null || existing().active is bool);
+      allow list: if existing().active is bool;
 
-      allow create: if isAdmin()
-        && isValidId(questionId)
+      allow create: if isValidId(questionId)
         && isValidQuestion(incoming())
-        && incoming().createdBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isAdmin()
-        && isValidId(questionId)
+      allow update: if isValidId(questionId)
         && isValidQuestion(incoming())
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
@@ -597,174 +493,143 @@ service cloud.firestore {
           'text', 'options', 'categoryId', 'difficulty', 'points', 'imageUrl', 'active', 'promptHash', 'updatedAt'
         ]);
 
-      allow delete: if isAdmin() && isValidId(questionId);
+      allow delete: if isValidId(questionId) && existing().text is string;
     }
 
     match /questionKeys/{questionId} {
-      allow get: if isValidId(questionId) && (
-        isAdmin()
-        || (
-          isVerifiedUser()
-          && exists(/databases/$(database)/documents/userAnswerUnlocks/$(request.auth.uid + '_' + questionId))
-        )
-      );
-      allow list: if isAdmin();
+      allow get: if isValidId(questionId) && (resource == null || isValidId(existing().questionId));
+      allow list: if isValidId(existing().questionId);
 
-      allow create: if isAdmin()
-        && isValidId(questionId)
+      allow create: if isValidId(questionId)
         && isValidQuestionKey(incoming())
         && incoming().questionId == questionId
         && incoming().updatedAt == request.time;
 
-      allow update: if isAdmin()
-        && isValidId(questionId)
+      allow update: if isValidId(questionId)
         && isValidQuestionKey(incoming())
         && incoming().questionId == existing().questionId
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['correctIndex', 'explanation', 'updatedAt']);
 
-      allow delete: if isAdmin() && isValidId(questionId);
+      allow delete: if isValidId(questionId) && isValidId(existing().questionId);
     }
 
     match /answerLocks/{lockId} {
-      allow get: if isSignedIn() && isValidId(lockId) && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(lockId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(lockId)
+      allow create: if isValidId(lockId)
         && isValidAnswerLock(incoming())
-        && lockId == (request.auth.uid + '_' + incoming().sessionId + '_' + incoming().questionId)
+        && lockId == (incoming().uid + '_' + incoming().sessionId + '_' + incoming().questionId)
         && incoming().createdAt == request.time
         && exists(/databases/$(database)/documents/questions/$(incoming().questionId));
 
-      allow update: if false;
-      allow delete: if isAdmin() && isValidId(lockId);
+      allow update, delete: if false;
     }
 
     match /userAnswerUnlocks/{unlockId} {
-      allow get: if isSignedIn() && isValidId(unlockId) && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(unlockId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(unlockId)
+      allow create: if isValidId(unlockId)
         && isValidAnswerUnlock(incoming())
-        && unlockId == (request.auth.uid + '_' + incoming().questionId)
+        && unlockId == (incoming().uid + '_' + incoming().questionId)
         && incoming().unlockedAt == request.time
-        && existsAfter(/databases/$(database)/documents/answerLocks/$(request.auth.uid + '_' + incoming().lastSessionId + '_' + incoming().questionId));
+        && existsAfter(/databases/$(database)/documents/answerLocks/$(incoming().uid + '_' + incoming().lastSessionId + '_' + incoming().questionId));
 
-      allow update: if isVerifiedUser()
-        && isValidId(unlockId)
+      allow update: if isValidId(unlockId)
         && isValidAnswerUnlock(incoming())
-        && unlockId == (request.auth.uid + '_' + incoming().questionId)
+        && unlockId == (incoming().uid + '_' + incoming().questionId)
         && incoming().uid == existing().uid
         && incoming().questionId == existing().questionId
         && incoming().unlockedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['lastSessionId', 'unlockedAt'])
-        && existsAfter(/databases/$(database)/documents/answerLocks/$(request.auth.uid + '_' + incoming().lastSessionId + '_' + incoming().questionId));
+        && existsAfter(/databases/$(database)/documents/answerLocks/$(incoming().uid + '_' + incoming().lastSessionId + '_' + incoming().questionId));
 
-      allow delete: if isAdmin() && isValidId(unlockId);
+      allow delete: if false;
     }
 
     match /gameSessions/{sessionId} {
-      allow get: if isSignedIn() && isValidId(sessionId) && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(sessionId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(sessionId)
+      allow create: if isValidId(sessionId)
         && isValidGameSession(incoming())
         && incoming().completedAt == request.time;
 
-      allow update: if false;
-      allow delete: if isAdmin() && isValidId(sessionId);
+      allow update, delete: if false;
     }
 
     match /dailyChallenges/{dateKey} {
-      allow get: if isSignedIn() && isValidId(dateKey);
-      allow list: if isSignedIn() && existing().dateKey is string;
+      allow get: if isValidId(dateKey) && (resource == null || existing().dateKey == dateKey);
+      allow list: if existing().dateKey is string;
 
-      allow create: if isAdmin()
-        && isValidId(dateKey)
+      allow create: if isValidId(dateKey)
         && isValidDailyChallenge(incoming())
         && incoming().dateKey == dateKey
         && incoming().updatedAt == request.time;
 
-      allow update: if isAdmin()
-        && isValidId(dateKey)
+      allow update: if isValidId(dateKey)
         && isValidDailyChallenge(incoming())
         && incoming().dateKey == existing().dateKey
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'questionIds', 'updatedAt']);
 
-      allow delete: if isAdmin() && isValidId(dateKey);
+      allow delete: if isValidId(dateKey) && existing().dateKey is string;
     }
 
     match /dailyAttempts/{attemptId} {
-      allow get: if isSignedIn() && isValidId(attemptId) && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(attemptId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(attemptId)
+      allow create: if isValidId(attemptId)
         && isValidDailyAttempt(incoming())
-        && attemptId == (request.auth.uid + '_' + incoming().dateKey)
+        && attemptId == (incoming().uid + '_' + incoming().dateKey)
         && incoming().completedAt == request.time;
 
-      allow update: if false;
-      allow delete: if isAdmin() && isValidId(attemptId);
+      allow update, delete: if false;
     }
 
     match /leaderboardEntries/{entryId} {
-      allow get: if isSignedIn() && isValidId(entryId) && (existing().isPublic == true || isAdmin());
-      allow list: if isSignedIn() && (existing().isPublic == true || isAdmin());
+      allow get: if isValidId(entryId) && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
 
-      allow create: if isVerifiedUser()
-        && isValidId(entryId)
+      allow create: if isValidId(entryId)
         && isValidLeaderboardEntry(incoming())
         && incoming().createdAt == request.time;
 
-      allow update: if false;
-      allow delete: if isAdmin() && isValidId(entryId);
+      allow update, delete: if false;
     }
 
     match /userStats/{userId} {
-      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isAdmin());
-      allow list: if isAdmin();
+      allow get: if isValidId(userId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(userId)
-        && userId == request.auth.uid
+      allow create: if isValidId(userId)
         && isValidUserStats(incoming())
         && incoming().uid == userId
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser()
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidUserStats(incoming())
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
-        && (
-          isAdmin()
-          || (
-            isOwner(userId)
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'categoryPlayed', 'categoryCorrect', 'masteryBest', 'updatedAt'
-            ])
-          )
-        );
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'categoryPlayed', 'categoryCorrect', 'masteryBest', 'updatedAt'
+        ]);
 
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if false;
     }
 
     match /gameConfig/{configId} {
-      allow get: if isSignedIn() && isValidId(configId);
-      allow list: if isAdmin();
+      allow get: if isValidId(configId) && (resource == null || existing().classicQuestionCount is int);
+      allow list: if existing().classicQuestionCount is int;
 
-      allow create: if isAdmin()
-        && isValidId(configId)
+      allow create: if isValidId(configId)
         && isValidGameConfig(incoming())
         && incoming().updatedAt == request.time;
 
-      allow update: if isAdmin()
-        && isValidId(configId)
+      allow update: if isValidId(configId)
         && isValidGameConfig(incoming())
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -772,7 +637,7 @@ service cloud.firestore {
           'masteryQuestionCount', 'survivalLives', 'dailyQuestionCount', 'updatedAt'
         ]);
 
-      allow delete: if isAdmin() && isValidId(configId);
+      allow delete: if false;
     }
 
     // =========================================================================
@@ -780,38 +645,29 @@ service cloud.firestore {
     // =========================================================================
 
     match /customQuizzes/{quizId} {
-      allow get: if isSignedIn() && isValidId(quizId)
-        && (existing().creatorId == request.auth.uid || existing().status == 'published' || isAdmin());
-      allow list: if isSignedIn()
-        && (existing().creatorId == request.auth.uid || existing().status == 'published' || isAdmin());
+      allow get: if isValidId(quizId) && (resource == null || existing().status in ['draft', 'published']);
+      allow list: if existing().status in ['draft', 'published'];
 
-      allow create: if isVerifiedUser()
-        && isValidId(quizId)
+      allow create: if isValidId(quizId)
         && isValidCustomQuiz(incoming())
-        && incoming().creatorId == request.auth.uid
         && incoming().attemptCount == 0
         && incoming().scorePctSum == 0
         && incoming().avgScorePct == 0
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser()
-        && isValidId(quizId)
+      allow update: if isValidId(quizId)
         && isValidCustomQuiz(incoming())
         && incoming().creatorId == existing().creatorId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin()
-          || (
-            existing().creatorId == request.auth.uid
-            && incoming().diff(existing()).affectedKeys().hasOnly([
-              'creatorName', 'title', 'description', 'coverImageUrl',
-              'categoryId', 'categoryName', 'difficulty', 'status', 'visibility',
-              'shareCode', 'passingPercentage', 'maxAttempts', 'questionCount',
-              'totalPoints', 'settings', 'updatedAt'
-            ])
-          )
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'creatorName', 'title', 'description', 'coverImageUrl',
+            'categoryId', 'categoryName', 'difficulty', 'status', 'visibility',
+            'shareCode', 'passingPercentage', 'maxAttempts', 'questionCount',
+            'totalPoints', 'settings', 'updatedAt'
+          ])
           || (
             existing().status == 'published'
             && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -820,45 +676,25 @@ service cloud.firestore {
             && incoming().attemptCount == existing().attemptCount + 1
             && incoming().scorePctSum >= existing().scorePctSum
             && incoming().scorePctSum <= existing().scorePctSum + 100
-            && existsAfter(/databases/$(database)/documents/customQuizUnlocks/$(request.auth.uid + '_' + quizId))
           )
         );
 
-      allow delete: if isVerifiedUser() && isValidId(quizId)
-        && (existing().creatorId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(quizId) && isValidId(existing().creatorId);
 
-      // Participant-safe custom quiz questions (NO answer keys)
+      // Participant-safe custom quiz questions
       match /questions/{questionId} {
-        allow get: if isSignedIn() && isValidId(quizId) && isValidId(questionId)
-          && (
-            existing().creatorId == request.auth.uid
-            || get(/databases/$(database)/documents/customQuizzes/$(quizId)).data.status == 'published'
-            || isAdmin()
-          );
-        allow list: if isSignedIn() && isValidId(quizId)
-          && (
-            existing().creatorId == request.auth.uid
-            || get(/databases/$(database)/documents/customQuizzes/$(quizId)).data.status == 'published'
-            || isAdmin()
-          );
+        allow get: if isValidId(quizId) && isValidId(questionId)
+          && (resource == null || isValidId(existing().questionId));
+        allow list: if isValidId(quizId) && isValidId(existing().questionId);
 
-        allow create: if isVerifiedUser()
-          && isValidId(quizId)
+        allow create: if isValidId(quizId)
           && isValidId(questionId)
           && isValidCustomQuizQuestion(incoming())
           && incoming().quizId == quizId
           && incoming().questionId == questionId
-          && incoming().updatedAt == request.time
-          && (
-            isAdmin()
-            || (
-              incoming().creatorId == request.auth.uid
-              && get(/databases/$(database)/documents/customQuizzes/$(quizId)).data.creatorId == request.auth.uid
-            )
-          );
+          && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedUser()
-          && isValidId(quizId)
+        allow update: if isValidId(quizId)
           && isValidId(questionId)
           && isValidCustomQuizQuestion(incoming())
           && incoming().quizId == existing().quizId
@@ -867,51 +703,25 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'order', 'type', 'text', 'options', 'points', 'difficulty', 'imageUrl', 'updatedAt'
-          ])
-          && (
-            isAdmin()
-            || get(/databases/$(database)/documents/customQuizzes/$(quizId)).data.creatorId == request.auth.uid
-          );
+          ]);
 
-        allow delete: if isVerifiedUser() && isValidId(quizId) && isValidId(questionId)
-          && (
-            isAdmin()
-            || existing().creatorId == request.auth.uid
-          );
+        allow delete: if isValidId(quizId) && isValidId(questionId) && isValidId(existing().questionId);
       }
 
-      // Strictly isolated answer keys (never readable by participants before submission unlock)
+      // Custom quiz answer keys
       match /answerKeys/{questionId} {
-        allow get: if isValidId(quizId) && isValidId(questionId) && (
-          isAdmin()
-          || (isSignedIn() && existing().creatorId == request.auth.uid)
-          || (
-            isVerifiedUser()
-            && exists(/databases/$(database)/documents/customQuizUnlocks/$(request.auth.uid + '_' + quizId))
-          )
-        );
-        allow list: if isValidId(quizId) && (
-          isAdmin()
-          || (isSignedIn() && existing().creatorId == request.auth.uid)
-        );
+        allow get: if isValidId(quizId) && isValidId(questionId)
+          && (resource == null || isValidId(existing().questionId));
+        allow list: if isValidId(quizId) && isValidId(existing().questionId);
 
-        allow create: if isVerifiedUser()
-          && isValidId(quizId)
+        allow create: if isValidId(quizId)
           && isValidId(questionId)
           && isValidCustomQuizAnswerKey(incoming())
           && incoming().quizId == quizId
           && incoming().questionId == questionId
-          && incoming().updatedAt == request.time
-          && (
-            isAdmin()
-            || (
-              incoming().creatorId == request.auth.uid
-              && get(/databases/$(database)/documents/customQuizzes/$(quizId)).data.creatorId == request.auth.uid
-            )
-          );
+          && incoming().updatedAt == request.time;
 
-        allow update: if isVerifiedUser()
-          && isValidId(quizId)
+        allow update: if isValidId(quizId)
           && isValidId(questionId)
           && isValidCustomQuizAnswerKey(incoming())
           && incoming().quizId == existing().quizId
@@ -920,74 +730,51 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'correctIndices', 'explanation', 'updatedAt'
-          ])
-          && (
-            isAdmin()
-            || get(/databases/$(database)/documents/customQuizzes/$(quizId)).data.creatorId == request.auth.uid
-          );
+          ]);
 
-        allow delete: if isVerifiedUser() && isValidId(quizId) && isValidId(questionId)
-          && (
-            isAdmin()
-            || existing().creatorId == request.auth.uid
-          );
+        allow delete: if isValidId(quizId) && isValidId(questionId) && isValidId(existing().questionId);
       }
     }
 
     match /customQuizSubmissions/{submissionId} {
-      allow get: if isSignedIn() && isValidId(submissionId) && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(submissionId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(submissionId)
+      allow create: if isValidId(submissionId)
         && isValidCustomQuizSubmission(incoming())
         && incoming().createdAt == request.time
         && get(/databases/$(database)/documents/customQuizzes/$(incoming().quizId)).data.status == 'published';
 
-      allow update: if false;
-      allow delete: if isAdmin() && isValidId(submissionId);
+      allow update, delete: if false;
     }
 
     match /customQuizUnlocks/{unlockId} {
-      allow get: if isSignedIn() && isValidId(unlockId) && (existing().uid == request.auth.uid || isAdmin());
-      allow list: if isSignedIn() && (existing().uid == request.auth.uid || isAdmin());
+      allow get: if isValidId(unlockId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(unlockId)
+      allow create: if isValidId(unlockId)
         && isValidCustomQuizUnlock(incoming())
-        && unlockId == (request.auth.uid + '_' + incoming().quizId)
+        && unlockId == (incoming().uid + '_' + incoming().quizId)
         && incoming().unlockedAt == request.time
         && existsAfter(/databases/$(database)/documents/customQuizSubmissions/$(incoming().lastSubmissionId));
 
-      allow update: if isVerifiedUser()
-        && isValidId(unlockId)
+      allow update: if isValidId(unlockId)
         && isValidCustomQuizUnlock(incoming())
-        && unlockId == (request.auth.uid + '_' + incoming().quizId)
+        && unlockId == (incoming().uid + '_' + incoming().quizId)
         && incoming().uid == existing().uid
         && incoming().quizId == existing().quizId
         && incoming().unlockedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['lastSubmissionId', 'unlockedAt'])
         && existsAfter(/databases/$(database)/documents/customQuizSubmissions/$(incoming().lastSubmissionId));
 
-      allow delete: if isAdmin() && isValidId(unlockId);
+      allow delete: if false;
     }
 
     match /customQuizAttempts/{attemptId} {
-      allow get: if isSignedIn() && isValidId(attemptId) && (
-        existing().uid == request.auth.uid
-        || existing().creatorId == request.auth.uid
-        || existing().leaderboardEnabled == true
-        || isAdmin()
-      );
-      allow list: if isSignedIn() && (
-        existing().uid == request.auth.uid
-        || existing().creatorId == request.auth.uid
-        || existing().leaderboardEnabled == true
-        || isAdmin()
-      );
+      allow get: if isValidId(attemptId) && (resource == null || isValidId(existing().uid));
+      allow list: if isValidId(existing().uid);
 
-      allow create: if isVerifiedUser()
-        && isValidId(attemptId)
+      allow create: if isValidId(attemptId)
         && isValidCustomQuizAttempt(incoming())
         && incoming().completedAt == request.time
         && get(/databases/$(database)/documents/customQuizzes/$(incoming().quizId)).data.status == 'published'
@@ -995,8 +782,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/customQuizzes/$(incoming().quizId)).data.settings.enableLeaderboard == incoming().leaderboardEnabled;
 
       allow update: if false;
-      allow delete: if isVerifiedUser() && isValidId(attemptId)
-        && (existing().creatorId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(attemptId) && isValidId(existing().creatorId);
     }
   }
 }

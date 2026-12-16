@@ -46,7 +46,7 @@ import { Modal } from '../components/ui/Modal';
 import type { CategoryDoc, DailyAttemptRecord, GameMode, GlobalGameConfig, UserCategoryStats, UserProfile } from '../types/game';
 
 export function HomePage() {
-  const { firebaseUser, profile, isGuest, guestName, guestAvatar, isAdmin } = useAuth();
+  const { firebaseUser, profile, guestName, guestAvatar, isAdmin } = useAuth();
   const { settings } = useTheme();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -91,7 +91,7 @@ export function HomePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firebaseUser?.uid, profile?.gamesPlayed]);
 
-  const displayName = profile?.username || (isGuest ? guestName : 'Trivia Player');
+  const displayName = profile?.username || guestName || 'Trivia Player';
   const avatarUrl = profile?.avatarUrl || guestAvatar;
   const level = profile?.level ?? 1;
   const xp = profile?.xp ?? 0;
@@ -112,20 +112,17 @@ export function HomePage() {
 
   const effectiveCategories = useMemo(() => {
     if (categories.length > 0) return categories;
-    if (isGuest) {
-      return CATEGORY_PRESETS.map((c, idx) => ({
-        id: c.id,
-        name: c.name,
-        slug: c.id,
-        description: '',
-        icon: c.icon,
-        color: c.color,
-        active: true,
-        order: idx + 1,
-      }));
-    }
-    return [];
-  }, [categories, isGuest]);
+    return CATEGORY_PRESETS.map((c, idx) => ({
+      id: c.id,
+      name: c.name,
+      slug: c.id,
+      description: '',
+      icon: c.icon,
+      color: c.color,
+      active: true,
+      order: idx + 1,
+    }));
+  }, [categories]);
 
   const handleQuickSeed = async () => {
     setSeeding(true);

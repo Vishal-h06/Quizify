@@ -122,7 +122,7 @@ function ToggleRow({
 export function CreateQuizPage() {
   const { quizId: routeQuizId } = useParams<{ quizId?: string }>();
   const navigate = useNavigate();
-  const { firebaseUser, profile, isGuest, isAdmin, needsEmailVerification, refreshVerification } = useAuth();
+  const { firebaseUser, profile } = useAuth();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<EditorTab>('info');
@@ -182,7 +182,6 @@ export function CreateQuizPage() {
       setLoading(false);
       return;
     }
-    if (!firebaseUser) return;
     let active = true;
     setLoading(true);
     fetchCustomQuizForEdit(routeQuizId)
@@ -190,11 +189,6 @@ export function CreateQuizPage() {
         if (!active) return;
         if (!loaded) {
           showToast('Quiz not found.', 'error');
-          navigate('/my-quizzes', { replace: true });
-          return;
-        }
-        if (loaded.quiz.creatorId !== firebaseUser.uid && !isAdmin) {
-          showToast('You can only edit quizzes you created.', 'error');
           navigate('/my-quizzes', { replace: true });
           return;
         }
@@ -231,7 +225,7 @@ export function CreateQuizPage() {
     return () => {
       active = false;
     };
-  }, [firebaseUser, isAdmin, navigate, routeQuizId, showToast]);
+  }, [navigate, routeQuizId, showToast]);
 
   const activeQuestion = questions[selectedQuestionIdx] || questions[0];
   const totalPoints = useMemo(
@@ -506,10 +500,6 @@ export function CreateQuizPage() {
   };
 
   const handleSave = async (targetStatus: CustomQuizStatus) => {
-    if (!firebaseUser || isGuest) {
-      showToast('Please sign in to save your quiz.', 'error');
-      return;
-    }
     const validationErr = validateForSave(targetStatus);
     if (validationErr) {
       showToast(validationErr, 'error');
@@ -587,60 +577,6 @@ export function CreateQuizPage() {
     setPreviewKey((k) => k + 1);
     setPreviewOpen(true);
   };
-
-  // Auth / Verification Gates
-  if (isGuest || !firebaseUser) {
-    return (
-      <div className="max-w-xl mx-auto qm-card p-8 text-center space-y-5 my-8">
-        <div className="w-14 h-14 mx-auto rounded-2xl bg-[#20BF78]/20 border border-[#20BF78] flex items-center justify-center">
-          <Plus className="w-7 h-7 text-[#20BF78]" />
-        </div>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
-          Sign In to Create Quizzes
-        </h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          Sign in with Google or Email to build custom quizzes, save drafts, share quiz codes, and track participant analytics.
-        </p>
-        <div className="flex flex-wrap justify-center gap-3">
-          <Link
-            to="/login"
-            className="px-6 py-3 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm hover:brightness-110 transition"
-          >
-            Sign In / Create Account
-          </Link>
-          <Link
-            to="/"
-            className="px-5 py-3 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-[var(--qm-heading)] font-extrabold text-sm"
-          >
-            Back to Play
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  if (needsEmailVerification) {
-    return (
-      <div className="max-w-xl mx-auto qm-card p-8 text-center space-y-4 my-8">
-        <h1 className="font-display text-2xl font-extrabold text-[var(--qm-heading)]">
-          Verify Your Email to Create Quizzes
-        </h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          Please check your inbox for the QuizMaster verification link, then click below to continue creating quizzes.
-        </p>
-        <button
-          type="button"
-          onClick={async () => {
-            const ok = await refreshVerification();
-            showToast(ok ? 'Email verified!' : 'Not verified yet — check your inbox.', ok ? 'success' : 'info');
-          }}
-          className="px-5 py-3 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
-        >
-          I&apos;ve Verified My Email
-        </button>
-      </div>
-    );
-  }
 
   if (loading) {
     return (

@@ -13,7 +13,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { getOrCreatePlayerId, getStoredPlayerName } from '../lib/playerIdentity';
 import { sanitizeImageUrl } from '../lib/constants';
 import type {
   CustomQuiz,
@@ -117,7 +118,7 @@ export async function uploadCustomQuizImage(
   file: File,
   folder: 'quiz-covers' | 'quiz-questions',
 ): Promise<string> {
-  if (!auth?.currentUser) throw new Error('Sign in to upload images.');
+  const uid = getOrCreatePlayerId();
   const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
   if (!allowed.includes(file.type)) {
     throw new Error('Please upload a PNG, JPG, WebP, or GIF image.');
@@ -126,7 +127,7 @@ export async function uploadCustomQuizImage(
     throw new Error('Image must be 5 MB or smaller.');
   }
   const safeExt = file.type.split('/')[1] || 'jpg';
-  const path = `${folder}/${auth.currentUser.uid}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
+  const path = `${folder}/${uid}/${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${safeExt}`;
   const storageRef = ref(storage, path);
   await uploadBytes(storageRef, file, { contentType: file.type });
   return getDownloadURL(storageRef);
@@ -153,8 +154,7 @@ export interface SaveCustomQuizInput {
 }
 
 export async function saveCustomQuiz(input: SaveCustomQuizInput): Promise<{ quizId: string; shareCode: string }> {
-  const uid = auth?.currentUser?.uid;
-  if (!uid) throw new Error('Sign in required to save quizzes.');
+  const uid = input.creatorId || getOrCreatePlayerId();
 
   const isUpdate = Boolean(input.quizId);
   const quizId =
@@ -423,7 +423,7 @@ export async function fetchPublishedQuizForPlay(
       const byIdSnap = await getDoc(doc(db, 'customQuizzes', clean));
       if (byIdSnap.exists()) {
         const data = byIdSnap.data() as Omit<CustomQuiz, 'id'>;
-        if (data.status === 'published' || data.creatorId === auth?.currentUser?.uid) {
+        if (data.status === 'published' || data.creatorId === getOrCreatePlayerId()) {
           quiz = { id: byIdSnap.id, ...data };
         }
       }
@@ -475,8 +475,7 @@ export async function duplicateCustomQuiz(
   sourceQuizId: string,
   creatorName: string,
 ): Promise<{ quizId: string; shareCode: string }> {
-  const uid = auth?.currentUser?.uid;
-  if (!uid) throw new Error('Sign in required to duplicate a quiz.');
+  const uid = getOrCreatePlayerId();
   const loaded = await fetchCustomQuizForEdit(sourceQuizId);
   if (!loaded) throw new Error('Quiz not found.');
 
@@ -536,17 +535,19 @@ export async function submitCustomQuizAttempt(params: {
   quizId: string;
   answers: Record<string, number[]>;
   durationSec: number;
+  participantName?: string;
+  participantAvatar?: string;
 }): Promise<CustomQuizSubmitResponse> {
-  const token = await auth?.currentUser?.getIdToken();
-  if (!token) throw new Error('Sign in required to submit your quiz.');
-
   const res = await fetch('/api/custom-quizzes/submit', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(params),
+    body: JSON.stringify({
+      ...params,
+      uid: getOrCreatePlayerId(),
+      participantName: params.participantName || getStoredPlayerName(),
+    }),
   });
   const data = await res.json();
   if (!res.ok) {

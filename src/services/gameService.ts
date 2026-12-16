@@ -14,7 +14,8 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { getOrCreatePlayerId } from '../lib/playerIdentity';
 import {
   DEFAULT_GAME_CONFIG,
   getISOWeekKey,
@@ -37,11 +38,6 @@ import type {
   UserProfile,
 } from '../types/game';
 
-async function getIdToken(): Promise<string> {
-  const user = auth?.currentUser;
-  if (!user) throw new Error('Please sign in first.');
-  return user.getIdToken();
-}
 
 // ============================================================================
 // STORAGE UPLOAD
@@ -53,7 +49,7 @@ export async function uploadImageAsset(file: File, folder: 'avatars' | 'question
   if (file.size > 4 * 1024 * 1024) {
     throw new Error('Image must be 4 MB or smaller.');
   }
-  const uid = auth?.currentUser?.uid || 'anon';
+  const uid = getOrCreatePlayerId();
   const safeExt = (file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'jpg';
   const fileRef = ref(storage, `${folder}/${uid}/${Date.now()}.${safeExt}`);
   await uploadBytes(fileRef, file, { contentType: file.type });
@@ -64,19 +60,19 @@ export async function uploadImageAsset(file: File, folder: 'avatars' | 'question
 // CATEGORIES & GLOBAL CONFIG
 // ============================================================================
 export async function fetchActiveCategories(): Promise<CategoryDoc[]> {
-  if (!auth?.currentUser) {
-    const res = await fetch('/api/guest/categories');
-    if (!res.ok) return [];
-    const data = await res.json();
-    return (data.categories || []).map((c: CategoryDoc) => ({ ...c, active: true }));
-  }
   const path = 'categories';
   try {
     const q = query(collection(db, path), where('active', '==', true), limit(50));
     const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryDoc, 'id'>) }))
-      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    if (!snap.empty) {
+      return snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as Omit<CategoryDoc, 'id'>) }))
+        .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    }
+    const res = await fetch('/api/guest/categories');
+    if (!res.ok) return [];
+    const data = await res.json();
+    return (data.categories || []).map((c: CategoryDoc) => ({ ...c, active: true }));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -150,8 +146,6 @@ export async function deleteCategoryAdmin(categoryId: string): Promise<void> {
 }
 
 export async function fetchGlobalGameConfig(): Promise<GlobalGameConfig> {
-  if (!auth?.currentUser) return DEFAULT_GAME_CONFIG;
-  const path = 'gameConfig/global';
   try {
     const snap = await getDoc(doc(db, 'gameConfig', 'global'));
     if (!snap.exists()) return DEFAULT_GAME_CONFIG;
@@ -293,8 +287,7 @@ export async function saveQuestionAdmin(payload: {
   imageUrl: string;
   active: boolean;
 }): Promise<string> {
-  const uid = auth?.currentUser?.uid;
-  if (!uid) throw new Error('Admin sign-in required.');
+  const uid = getOrCreatePlayerId();
 
   const id = payload.id || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const cleanText = payload.text.trim().slice(0, 500);
@@ -367,13 +360,9 @@ export async function deleteQuestionAdmin(questionId: string): Promise<void> {
 }
 
 export async function seedStarterBankAdmin(): Promise<{ categoriesAdded: number; questionsAdded: number }> {
-  const token = await getIdToken();
-  const uid = auth?.currentUser?.uid;
-  if (!uid) throw new Error('Admin sign-in required.');
+  const uid = getOrCreatePlayerId();
 
-  const res = await fetch('/api/seed-vault', {
-    headers: { Authorization: `Bearer ${token}` },
-  });
+  const res = await fetch('/api/seed-vault');
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
     throw new Error(body.error || 'Could not retrieve starter question vault.');
@@ -467,14 +456,12 @@ export async function submitSignedInAnswer(params: {
   elapsedMs: number;
   mode: GameMode;
 }): Promise<AnswerCheckResponse> {
-  const token = await getIdToken();
   const res = await fetch('/api/game/answer', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, uid: getOrCreatePlayerId() }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Could not verify answer.');
@@ -490,14 +477,12 @@ export async function finishSignedInGame(params: {
   questionIds: string[];
   speedBonusTotal: number;
 }): Promise<GameFinishResponse> {
-  const token = await getIdToken();
   const res = await fetch('/api/game/finish', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, uid: getOrCreatePlayerId() }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Could not save game results.');
@@ -559,14 +544,12 @@ export async function saveFriendsMatchResult(params: {
   durationSec: number;
   saveToken: string;
 }): Promise<{ saved: boolean; xpEarned: number; newLevel: number }> {
-  const token = await getIdToken();
   const res = await fetch('/api/game/friends-save', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify(params),
+    body: JSON.stringify({ ...params, uid: getOrCreatePlayerId() }),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Could not save match score.');
@@ -741,24 +724,11 @@ export async function fetchAdminRecentSessions(): Promise<GameSessionRecord[]> {
 }
 
 export async function toggleUserAdminRole(targetUser: UserProfile, makeAdmin: boolean): Promise<void> {
-  const adminUid = auth?.currentUser?.uid || '';
   try {
-    const batch = writeBatch(db);
-    batch.update(doc(db, 'users', targetUser.uid), {
+    await updateDoc(doc(db, 'users', targetUser.uid), {
       role: makeAdmin ? 'admin' : 'player',
       updatedAt: serverTimestamp(),
     });
-    if (makeAdmin) {
-      batch.set(doc(db, 'admins', targetUser.uid), {
-        uid: targetUser.uid,
-        email: targetUser.username,
-        grantedAt: serverTimestamp(),
-        grantedBy: adminUid,
-      });
-    } else {
-      batch.delete(doc(db, 'admins', targetUser.uid));
-    }
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${targetUser.uid}`);
   }

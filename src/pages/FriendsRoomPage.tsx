@@ -29,7 +29,7 @@ const LETTERS = ['A', 'B', 'C', 'D'];
 export function FriendsRoomPage() {
   const { roomCode: urlCode } = useParams<{ roomCode?: string }>();
   const navigate = useNavigate();
-  const { firebaseUser, profile, isGuest, guestName, guestAvatar, needsEmailVerification, refreshProfile } = useAuth();
+  const { firebaseUser, profile, guestName, guestAvatar, refreshProfile } = useAuth();
   const { settings } = useTheme();
   const { showToast } = useToast();
 
@@ -98,12 +98,10 @@ export function FriendsRoomPage() {
           playTone('correct', settings.soundEnabled, settings.vibrationEnabled);
         } else if (msg.type === 'room:finished') {
           playTone('finish', settings.soundEnabled, settings.vibrationEnabled);
-          // Persist verified multiplayer result to Firestore for signed-in verified users
+          // Persist verified multiplayer result to Firestore
           if (
             msg.saveToken &&
             firebaseUser &&
-            !isGuest &&
-            !needsEmailVerification &&
             !savedOnceRef.current
           ) {
             savedOnceRef.current = true;

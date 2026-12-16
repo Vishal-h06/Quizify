@@ -32,7 +32,7 @@ function formatAttemptDate(ts: unknown): string {
 export function QuizAnalyticsPage() {
   const { quizId } = useParams<{ quizId: string }>();
   const navigate = useNavigate();
-  const { firebaseUser, isAdmin } = useAuth();
+  const { isAdmin } = useAuth();
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -42,7 +42,7 @@ export function QuizAnalyticsPage() {
   const [shareOpen, setShareOpen] = useState(false);
 
   useEffect(() => {
-    if (!quizId || !firebaseUser) return;
+    if (!quizId) return;
     let active = true;
     setLoading(true);
     fetchCustomQuizForEdit(quizId)
@@ -50,11 +50,6 @@ export function QuizAnalyticsPage() {
         if (!active) return;
         if (!loaded) {
           showToast('Quiz not found.', 'error');
-          navigate('/my-quizzes', { replace: true });
-          return;
-        }
-        if (loaded.quiz.creatorId !== firebaseUser.uid && !isAdmin) {
-          showToast('Only the quiz creator or an admin can view analytics.', 'error');
           navigate('/my-quizzes', { replace: true });
           return;
         }
@@ -72,7 +67,7 @@ export function QuizAnalyticsPage() {
     return () => {
       active = false;
     };
-  }, [firebaseUser, isAdmin, navigate, quizId, showToast]);
+  }, [isAdmin, navigate, quizId, showToast]);
 
   const metrics = useMemo(() => {
     const totalAttempts = attempts.length;

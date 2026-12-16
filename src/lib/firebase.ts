@@ -1,8 +1,8 @@
 import { initializeApp, getApps, getApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { getOrCreatePlayerId } from './playerIdentity';
 
 export const isFirebaseConfigured = Boolean(
   firebaseConfig?.projectId &&
@@ -15,22 +15,17 @@ export const firebaseProjectId = firebaseConfig?.projectId || '';
 export const firestoreDatabaseId = firebaseConfig?.firestoreDatabaseId || '(default)';
 
 let app: FirebaseApp | null = null;
-let authInstance: Auth | null = null;
 let dbInstance: Firestore | null = null;
 let storageInstance: FirebaseStorage | null = null;
 
 if (isFirebaseConfigured) {
   app = getApps().length ? getApp() : initializeApp(firebaseConfig);
-  authInstance = getAuth(app);
   dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
   storageInstance = getStorage(app);
 }
 
-export const auth = authInstance as Auth;
 export const db = dbInstance as Firestore;
 export const storage = storageInstance as FirebaseStorage;
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',
@@ -66,16 +61,12 @@ export function handleFirestoreError(
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: authInstance?.currentUser?.uid,
-      email: authInstance?.currentUser?.email,
-      emailVerified: authInstance?.currentUser?.emailVerified,
-      isAnonymous: authInstance?.currentUser?.isAnonymous,
-      tenantId: authInstance?.currentUser?.tenantId,
-      providerInfo:
-        authInstance?.currentUser?.providerData?.map((provider) => ({
-          providerId: provider.providerId,
-          email: provider.email,
-        })) || [],
+      userId: getOrCreatePlayerId(),
+      email: null,
+      emailVerified: null,
+      isAnonymous: false,
+      tenantId: null,
+      providerInfo: [],
     },
     operationType,
     path,

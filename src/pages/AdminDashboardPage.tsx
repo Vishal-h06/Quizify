@@ -14,7 +14,6 @@ import {
   BarChart3,
   CheckCircle2,
 } from 'lucide-react';
-import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import {
   deleteCategoryAdmin,
@@ -31,7 +30,7 @@ import {
   toggleUserAdminRole,
   uploadImageAsset,
 } from '../services/gameService';
-import { BOOTSTRAP_ADMIN_EMAIL, DEFAULT_GAME_CONFIG } from '../lib/constants';
+import { DEFAULT_GAME_CONFIG } from '../lib/constants';
 import { Avatar } from '../components/ui/Avatar';
 import { Modal } from '../components/ui/Modal';
 import type {
@@ -46,7 +45,6 @@ import type {
 type AdminTab = 'overview' | 'questions' | 'categories' | 'timers' | 'users';
 
 export function AdminDashboardPage() {
-  const { isAdmin, firebaseUser } = useAuth();
   const { showToast } = useToast();
 
   const [tab, setTab] = useState<AdminTab>('overview');
@@ -114,8 +112,8 @@ export function AdminDashboardPage() {
   }, [showToast]);
 
   useEffect(() => {
-    if (isAdmin) loadAll();
-  }, [isAdmin, loadAll]);
+    loadAll();
+  }, [loadAll]);
 
   const filteredQuestions = useMemo(() => {
     const term = qSearch.trim().toLowerCase();
@@ -134,17 +132,6 @@ export function AdminDashboardPage() {
     return Math.round(sessions.reduce((sum, s) => sum + (s.accuracy || 0), 0) / sessions.length);
   }, [sessions]);
 
-  if (!isAdmin) {
-    return (
-      <div className="qm-card p-8 text-center max-w-md mx-auto space-y-3">
-        <ShieldCheck className="w-12 h-12 mx-auto text-[#FB7185]" />
-        <h1 className="font-display text-2xl font-bold text-[var(--qm-heading)]">Authorized Admins Only</h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          This area is protected. Sign in with an authorized administrator account to manage questions, categories, and game timers.
-        </p>
-      </div>
-    );
-  }
 
   const handleSeedBank = async () => {
     setSeeding(true);
@@ -669,40 +656,33 @@ export function AdminDashboardPage() {
                 <span className="text-xs text-[var(--qm-muted)]">Manage roles & review points</span>
               </div>
               <div className="divide-y divide-[var(--qm-border-subtle)]">
-                {users.map((u) => {
-                  const isSelfBootstrap =
-                    u.uid === firebaseUser?.uid &&
-                    (firebaseUser?.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-                  return (
-                    <div key={u.uid} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <Avatar src={u.avatarUrl} name={u.username} size="sm" />
-                        <div className="min-w-0">
-                          <p className="font-bold text-sm text-[var(--qm-heading)] truncate">
-                            {u.username}{' '}
-                            <span className="text-xs font-mono text-[#20BF78]">({u.role})</span>
-                          </p>
-                          <p className="text-xs font-mono text-[var(--qm-muted)] tabular-nums">
-                            Lv.{u.level} · {u.totalPoints.toLocaleString()} pts · {u.gamesPlayed} games · Streak {u.currentStreak}
-                          </p>
-                        </div>
+                {users.map((u) => (
+                  <div key={u.uid} className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <Avatar src={u.avatarUrl} name={u.username} size="sm" />
+                      <div className="min-w-0">
+                        <p className="font-bold text-sm text-[var(--qm-heading)] truncate">
+                          {u.username}{' '}
+                          <span className="text-xs font-mono text-[#20BF78]">({u.role})</span>
+                        </p>
+                        <p className="text-xs font-mono text-[var(--qm-muted)] tabular-nums">
+                          Lv.{u.level} · {u.totalPoints.toLocaleString()} pts · {u.gamesPlayed} games · Streak {u.currentStreak}
+                        </p>
                       </div>
-                      {!isSelfBootstrap && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await toggleUserAdminRole(u, u.role !== 'admin');
-                            showToast(`Updated ${u.username}'s role.`, 'success');
-                            await loadAll();
-                          }}
-                          className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] text-xs font-bold"
-                        >
-                          {u.role === 'admin' ? 'Revoke Admin' : 'Grant Admin'}
-                        </button>
-                      )}
                     </div>
-                  );
-                })}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await toggleUserAdminRole(u, u.role !== 'admin');
+                        showToast(`Updated ${u.username}'s role.`, 'success');
+                        await loadAll();
+                      }}
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] text-xs font-bold"
+                    >
+                      {u.role === 'admin' ? 'Revoke Admin' : 'Grant Admin'}
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           )}

@@ -17,7 +17,6 @@ import {
   Lock,
   CheckCircle2,
   TrendingUp,
-  LogIn,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchActiveCategories, fetchUserCategoryStats, fetchUserGameSessions } from '../services/gameService';
@@ -41,7 +40,7 @@ const BADGE_ICON_MAP: Record<string, typeof Trophy> = {
 };
 
 export function StatsPage() {
-  const { firebaseUser, profile, isGuest, guestName, guestAvatar } = useAuth();
+  const { firebaseUser, profile, guestName, guestAvatar } = useAuth();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<'progress' | 'badges' | 'categories'>('progress');
@@ -132,25 +131,6 @@ export function StatsPage() {
         </div>
       </div>
 
-      {/* GUEST CTA */}
-      {isGuest && (
-        <div className="qm-card p-5 bg-[#FFE681] text-[#17150A] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div>
-            <h2 className="font-display text-xl font-bold text-[#17150A]">Sign up to track your career stats</h2>
-            <p className="text-sm font-medium text-[#51451C]">
-              Guest matches are not permanently saved. Create a free QuizMaster account to record streaks, badges, and category mastery.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => navigate('/signup')}
-            className="qm-btn-tactile min-h-[44px] px-5 py-2.5 rounded-xl bg-[#FFF8E7] text-[#17150A] border-[#17150A] font-bold text-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-          >
-            <LogIn className="w-4 h-4" />
-            Create Free Account
-          </button>
-        </div>
-      )}
 
       {/* TOP PROFILE & STREAK SUMMARY CARD */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">

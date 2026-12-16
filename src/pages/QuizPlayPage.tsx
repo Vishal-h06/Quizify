@@ -56,7 +56,7 @@ export function QuizPlayPage() {
   const { mode: rawMode } = useParams<{ mode: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { firebaseUser, isGuest, needsEmailVerification, isAdmin, refreshProfile } = useAuth();
+  const { firebaseUser, isAdmin, refreshProfile } = useAuth();
   const { settings } = useTheme();
   const { showToast } = useToast();
 
@@ -87,7 +87,7 @@ export function QuizPlayPage() {
   const questionShownAtRef = useRef<number>(Date.now());
   const finishTriggeredRef = useRef<boolean>(false);
 
-  const useGuestEngine = isGuest || !firebaseUser || needsEmailVerification;
+  const [useLocalFallback, setUseLocalFallback] = useState(false);
 
   const initGame = useCallback(async () => {
     setPhase('LOADING');
@@ -119,25 +119,27 @@ export function QuizPlayPage() {
               ? cfg.masteryQuestionCount
               : 40;
 
-      if (useGuestEngine) {
+      let fetched: TriviaQuestion[] = [];
+      if (firebaseUser) {
+        fetched =
+          mode === 'daily'
+            ? await fetchDailyChallengeQuestions(cfg.dailyQuestionCount)
+            : await fetchPlayableQuestions(categoryId, desiredCount);
+      }
+
+      if (fetched.length > 0) {
+        setUseLocalFallback(false);
+        setSessionId(`${mode}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+        setQuestions(fetched);
+      } else {
         const started = await startGuestGame({ mode, categoryId, count: desiredCount });
         if (!started.questions.length) {
           setPhase('EMPTY');
           return;
         }
+        setUseLocalFallback(true);
         setSessionId(started.sessionId);
         setQuestions(started.questions);
-      } else {
-        const fetched =
-          mode === 'daily'
-            ? await fetchDailyChallengeQuestions(cfg.dailyQuestionCount)
-            : await fetchPlayableQuestions(categoryId, desiredCount);
-        if (!fetched.length) {
-          setPhase('EMPTY');
-          return;
-        }
-        setSessionId(`${mode}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
-        setQuestions(fetched);
       }
 
       gameStartedAtRef.current = Date.now();
@@ -148,7 +150,7 @@ export function QuizPlayPage() {
       showToast(err instanceof Error ? err.message : 'Could not load trivia questions.', 'error');
       setPhase('EMPTY');
     }
-  }, [categoryId, mode, showToast, useGuestEngine]);
+  }, [categoryId, firebaseUser, mode, showToast]);
 
   useEffect(() => {
     initGame();
@@ -176,13 +178,13 @@ export function QuizPlayPage() {
             accuracy: 0,
             durationSec,
             xpEarned: 0,
-            guestUnsaved: useGuestEngine,
+            guestUnsaved: useLocalFallback,
           });
           setPhase('FINISHED');
           return;
         }
 
-        const res = useGuestEngine
+        const res = useLocalFallback
           ? await finishGuestGame({ sessionId, durationSec })
           : await finishSignedInGame({
               sessionId,
@@ -197,7 +199,7 @@ export function QuizPlayPage() {
         setResult(res);
         setPhase('FINISHED');
         playTone('finish', settings.soundEnabled, settings.vibrationEnabled);
-        if (!useGuestEngine) {
+        if (!useLocalFallback) {
           await refreshProfile();
         }
       } catch (err) {
@@ -219,7 +221,7 @@ export function QuizPlayPage() {
       settings.vibrationEnabled,
       showToast,
       speedBonusTotal,
-      useGuestEngine,
+      useLocalFallback,
     ],
   );
 
@@ -231,7 +233,7 @@ export function QuizPlayPage() {
       const elapsedMs = Date.now() - questionShownAtRef.current;
 
       try {
-        const feedback = useGuestEngine
+        const feedback = useLocalFallback
           ? await submitGuestAnswer({
               sessionId,
               questionId: currentQuestion.id,
@@ -305,7 +307,7 @@ export function QuizPlayPage() {
       showToast,
       speedBonusTotal,
       submitting,
-      useGuestEngine,
+      useLocalFallback,
     ],
   );
 
@@ -520,23 +522,6 @@ export function QuizPlayPage() {
               <Flame className="w-4 h-4 text-[#FB923C] fill-[#FB923C]" />
               Daily streak updated to <strong className="text-[var(--qm-heading)]">{result.currentStreak} day{result.currentStreak === 1 ? '' : 's'}</strong>!
             </p>
-          )}
-
-          {/* Guest Upgrade Prompt */}
-          {result.guestUnsaved && (
-            <div className="p-4 rounded-2xl bg-[var(--qm-surface-alt)] border-2 border-[var(--qm-border-subtle)] text-left flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs sm:text-sm">
-                <p className="font-bold text-[var(--qm-heading)]">Guest score not saved to Leaderboard</p>
-                <p className="text-[var(--qm-secondary)]">Create a free account to keep your XP, unlock badges, and compete on rankings.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => navigate('/signup')}
-                className="qm-btn-tactile px-4 py-2 rounded-xl bg-[#FFE681] text-[#17150A] font-bold text-xs whitespace-nowrap"
-              >
-                Sign Up Free
-              </button>
-            </div>
           )}
 
           {/* Action Buttons */}

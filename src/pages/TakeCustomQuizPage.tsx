@@ -8,7 +8,6 @@ import {
   Lock,
   Play,
   Share2,
-  ShieldCheck,
   Sparkles,
   Trophy,
   User,
@@ -29,7 +28,7 @@ import type { CustomQuiz, CustomQuizAttempt, CustomQuizQuestion } from '../types
 export function TakeCustomQuizPage() {
   const { codeOrId } = useParams<{ codeOrId: string }>();
   const navigate = useNavigate();
-  const { firebaseUser, isGuest, needsEmailVerification, refreshVerification } = useAuth();
+  const { firebaseUser } = useAuth();
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
@@ -42,7 +41,7 @@ export function TakeCustomQuizPage() {
   const [shareOpen, setShareOpen] = useState(false);
 
   const loadQuizData = useCallback(async () => {
-    if (!codeOrId || !firebaseUser || isGuest) {
+    if (!codeOrId) {
       setLoading(false);
       return;
     }
@@ -58,7 +57,7 @@ export function TakeCustomQuizPage() {
       setQuestions(loaded.questions);
 
       const [mine, board] = await Promise.all([
-        fetchMyAttemptsForQuiz(loaded.quiz.id, firebaseUser.uid),
+        firebaseUser ? fetchMyAttemptsForQuiz(loaded.quiz.id, firebaseUser.uid) : Promise.resolve([]),
         loaded.quiz.settings.enableLeaderboard
           ? fetchQuizLeaderboard(loaded.quiz.id)
           : Promise.resolve([]),
@@ -70,65 +69,11 @@ export function TakeCustomQuizPage() {
     } finally {
       setLoading(false);
     }
-  }, [codeOrId, firebaseUser, isGuest, showToast]);
+  }, [codeOrId, firebaseUser, showToast]);
 
   useEffect(() => {
     void loadQuizData();
   }, [loadQuizData]);
-
-  if (isGuest || !firebaseUser) {
-    return (
-      <div className="max-w-xl mx-auto qm-card p-8 text-center space-y-5 my-8">
-        <div className="w-14 h-14 mx-auto rounded-2xl bg-[#20BF78]/20 border border-[#20BF78] flex items-center justify-center">
-          <ShieldCheck className="w-7 h-7 text-[#20BF78]" />
-        </div>
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
-          Sign In to Take Quiz
-        </h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          Quiz Code: <span className="font-mono font-extrabold text-[#FFE681]">{codeOrId}</span>. Sign in so your score is securely verified and recorded.
-        </p>
-        <div className="flex flex-wrap justify-center gap-3">
-          <Link
-            to="/login"
-            className="px-6 py-3 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm hover:brightness-110 transition"
-          >
-            Sign In / Sign Up
-          </Link>
-          <Link
-            to="/"
-            className="px-5 py-3 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-[var(--qm-heading)] font-extrabold text-sm"
-          >
-            Back to Home
-          </Link>
-        </div>
-      </div>
-    );
-  }
-
-  if (needsEmailVerification) {
-    return (
-      <div className="max-w-xl mx-auto qm-card p-8 text-center space-y-4 my-8">
-        <h1 className="font-display text-2xl font-extrabold text-[var(--qm-heading)]">
-          Verify Email to Play
-        </h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          Please verify your email address so your quiz attempt can be securely graded.
-        </p>
-        <button
-          type="button"
-          onClick={async () => {
-            const ok = await refreshVerification();
-            if (ok) void loadQuizData();
-            showToast(ok ? 'Verified!' : 'Not verified yet — check your inbox.', ok ? 'success' : 'info');
-          }}
-          className="px-5 py-3 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
-        >
-          Refresh Verification Status
-        </button>
-      </div>
-    );
-  }
 
   if (loading) {
     return (

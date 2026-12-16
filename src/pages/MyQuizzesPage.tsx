@@ -39,7 +39,7 @@ type StatusTab = 'all' | 'draft' | 'published';
 export function MyQuizzesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { firebaseUser, profile, isGuest, isAdmin } = useAuth();
+  const { firebaseUser, profile, isAdmin } = useAuth();
   const { showToast } = useToast();
 
   const initialTabParam = searchParams.get('tab');
@@ -70,24 +70,19 @@ export function MyQuizzesPage() {
   const [previewKey, setPreviewKey] = useState(0);
 
   const loadQuizzes = useCallback(async () => {
-    if (!firebaseUser || isGuest) {
-      setQuizzes([]);
-      setLoading(false);
-      return;
-    }
     setLoading(true);
     try {
       const list =
         isAdmin && adminScope === 'all'
           ? await fetchAllCustomQuizzesAdmin()
-          : await fetchCreatorQuizzes(firebaseUser.uid);
+          : await fetchCreatorQuizzes(firebaseUser?.uid || '');
       setQuizzes(list);
     } catch {
       showToast('Could not load your quizzes.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [adminScope, firebaseUser, isAdmin, isGuest, showToast]);
+  }, [adminScope, firebaseUser, isAdmin, showToast]);
 
   useEffect(() => {
     void loadQuizzes();
@@ -218,34 +213,6 @@ export function MyQuizzesPage() {
           onRetake={() => setPreviewKey((k) => k + 1)}
           canRetake
         />
-      </div>
-    );
-  }
-
-  if (isGuest || !firebaseUser) {
-    return (
-      <div className="max-w-xl mx-auto qm-card p-8 text-center space-y-5 my-8">
-        <Sparkles className="w-10 h-10 mx-auto text-[#20BF78]" />
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
-          My Quizzes Dashboard
-        </h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          Sign in to create custom quizzes, manage drafts and published quizzes, share links, and view participant analytics.
-        </p>
-        <div className="flex flex-wrap justify-center gap-3">
-          <Link
-            to="/login"
-            className="px-6 py-3 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm hover:brightness-110 transition"
-          >
-            Sign In to Continue
-          </Link>
-          <Link
-            to="/"
-            className="px-5 py-3 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-[var(--qm-heading)] font-extrabold text-sm"
-          >
-            Back to Play
-          </Link>
-        </div>
       </div>
     );
   }

@@ -10,7 +10,7 @@ import type { CategoryDoc } from '../types/game';
 type TimeframeTab = 'all' | 'week' | 'today' | 'friends';
 
 export function LeaderboardPage() {
-  const { firebaseUser, profile, isGuest } = useAuth();
+  const { firebaseUser, profile } = useAuth();
   const navigate = useNavigate();
 
   const [timeframe, setTimeframe] = useState<TimeframeTab>('all');
@@ -28,18 +28,13 @@ export function LeaderboardPage() {
   useEffect(() => {
     let active = true;
     async function load() {
-      if (!firebaseUser) {
-        setRows([]);
-        setLoading(false);
-        return;
-      }
       setLoading(true);
       try {
         const data = await fetchLeaderboard({
           timeframe,
           categoryId,
           friendUids: profile?.friends || [],
-          currentUid: firebaseUser.uid,
+          currentUid: firebaseUser?.uid,
         });
         if (active) setRows(data);
       } catch (err) {
@@ -53,7 +48,7 @@ export function LeaderboardPage() {
     return () => {
       active = false;
     };
-  }, [firebaseUser, profile?.friends, timeframe, categoryId]);
+  }, [firebaseUser?.uid, profile?.friends, timeframe, categoryId]);
 
   const filterCategories = useMemo(() => {
     const base =
@@ -166,22 +161,7 @@ export function LeaderboardPage() {
       </div>
 
       {/* CONTENT */}
-      {isGuest ? (
-        <div className="qm-card p-8 text-center space-y-4 max-w-lg mx-auto">
-          <Trophy className="w-12 h-12 mx-auto text-[#FFE681]" />
-          <h2 className="font-display text-2xl font-bold text-[var(--qm-heading)]">Sign in to view live rankings</h2>
-          <p className="text-sm text-[var(--qm-secondary)]">
-            Create a free account or sign in with Google to compare your verified scores against friends and global players.
-          </p>
-          <button
-            type="button"
-            onClick={() => navigate('/signup')}
-            className="qm-btn-tactile px-6 py-3 rounded-2xl bg-[var(--qm-primary)] text-[var(--qm-primary-ink)] font-bold text-sm"
-          >
-            Sign Up / Sign In
-          </button>
-        </div>
-      ) : loading ? (
+      {loading ? (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           {[1, 2, 3].map((i) => (
             <div key={i} className="h-48 rounded-3xl bg-[var(--qm-surface)] animate-pulse" />

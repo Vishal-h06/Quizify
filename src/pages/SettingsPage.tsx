@@ -1,5 +1,4 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
 import {
   Volume2,
   VolumeX,
@@ -12,13 +11,10 @@ import {
   Copy,
   UserPlus,
   Trash2,
-  Lock,
   Shield,
   FileText,
   Info,
-  LogOut,
   Upload,
-  LogIn,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -33,20 +29,16 @@ import type { AppearanceMode, UserProfile } from '../types/game';
 
 export function SettingsPage() {
   const {
-    firebaseUser,
+    playerId,
     profile,
-    isGuest,
     guestName,
     guestAvatar,
     updateUserProfile,
     addFriendByCode,
     removeFriendByUid,
-    changeUserPassword,
-    logout,
   } = useAuth();
   const { settings, setAppearance, setColorTheme, toggleSound, toggleVibration } = useTheme();
   const { showToast } = useToast();
-  const navigate = useNavigate();
 
   // Edit Profile Modal
   const [editOpen, setEditOpen] = useState(false);
@@ -60,11 +52,7 @@ export function SettingsPage() {
   const [addingFriend, setAddingFriend] = useState(false);
   const [friendList, setFriendList] = useState<UserProfile[]>([]);
 
-  // Password & Info Modals
-  const [pwdOpen, setPwdOpen] = useState(false);
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [changingPwd, setChangingPwd] = useState(false);
+  // Info Modals
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | 'about' | null>(null);
 
   useEffect(() => {
@@ -133,37 +121,6 @@ export function SettingsPage() {
     }
   };
 
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (newPassword !== confirmPassword) {
-      showToast('Passwords do not match.', 'error');
-      return;
-    }
-    setChangingPwd(true);
-    try {
-      await changeUserPassword(newPassword);
-      showToast('Password updated successfully!', 'success');
-      setNewPassword('');
-      setConfirmPassword('');
-      setPwdOpen(false);
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/requires-recent-login') {
-        showToast('Please log out and sign back in before changing your password.', 'error');
-      } else {
-        showToast(err instanceof Error ? err.message : 'Could not change password.', 'error');
-      }
-    } finally {
-      setChangingPwd(false);
-    }
-  };
-
-  const handleLogout = async () => {
-    await logout();
-    showToast('Logged out of QuizMaster.', 'info');
-    navigate('/login');
-  };
-
   const displayName = profile?.username || guestName;
   const avatarUrl = profile?.avatarUrl || guestAvatar;
 
@@ -183,8 +140,8 @@ export function SettingsPage() {
             <Avatar src={avatarUrl} name={displayName} size="lg" />
             <div className="min-w-0">
               <h2 className="font-display text-2xl font-bold text-[var(--qm-heading)] truncate">{displayName}</h2>
-              <p className="text-sm text-[var(--qm-secondary)] truncate">
-                {isGuest ? 'Guest Session (unsaved)' : firebaseUser?.email || 'Verified Player'}
+              <p className="text-xs sm:text-sm text-[var(--qm-secondary)] font-mono truncate">
+                Player ID: {playerId}
               </p>
               {profile && (
                 <p className="text-xs font-mono text-[#20BF78] font-bold mt-1">
@@ -219,8 +176,8 @@ export function SettingsPage() {
           </div>
         </div>
 
-        {/* Friends Manager (Signed-in Users) */}
-        {!isGuest && profile && (
+        {/* Friends Manager */}
+        {profile && (
           <div className="pt-4 border-t border-[var(--qm-border-subtle)] space-y-3">
             <h3 className="font-display text-lg font-bold text-[var(--qm-heading)]">Friends ({friendList.length})</h3>
             <form onSubmit={handleAddFriend} className="flex flex-col sm:flex-row gap-2.5">
@@ -423,19 +380,6 @@ export function SettingsPage() {
           <h2 className="font-display text-xl font-bold text-[var(--qm-heading)]">Account & Info</h2>
         </div>
         <div className="divide-y divide-[var(--qm-border-subtle)]">
-          {!isGuest && (
-            <button
-              type="button"
-              onClick={() => setPwdOpen(true)}
-              className="w-full min-h-[56px] px-6 py-3.5 flex items-center justify-between hover:bg-[var(--qm-surface-alt)] transition-colors text-left"
-            >
-              <span className="flex items-center gap-3 text-sm font-bold text-[var(--qm-heading)]">
-                <Lock className="w-4 h-4 text-[var(--qm-muted)]" />
-                Change Password
-              </span>
-              <span className="text-xs font-semibold text-[var(--qm-muted)]">Update</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => setLegalModal('privacy')}
@@ -469,29 +413,6 @@ export function SettingsPage() {
             </span>
             <span className="text-xs font-semibold text-[var(--qm-muted)]">Info</span>
           </button>
-          {isGuest ? (
-            <button
-              type="button"
-              onClick={() => navigate('/login')}
-              className="w-full min-h-[56px] px-6 py-3.5 flex items-center justify-between hover:bg-[var(--qm-surface-alt)] transition-colors text-left text-[#20BF78]"
-            >
-              <span className="flex items-center gap-3 text-sm font-bold">
-                <LogIn className="w-4 h-4" />
-                Sign In / Create Account
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="w-full min-h-[56px] px-6 py-3.5 flex items-center justify-between hover:bg-[var(--qm-surface-alt)] transition-colors text-left text-[#FB7185]"
-            >
-              <span className="flex items-center gap-3 text-sm font-bold">
-                <LogOut className="w-4 h-4" />
-                Log Out
-              </span>
-            </button>
-          )}
         </div>
       </section>
 
@@ -507,13 +428,13 @@ export function SettingsPage() {
                 <input
                   type="file"
                   accept="image/*"
-                  disabled={uploadingAvatar || isGuest}
+                  disabled={uploadingAvatar}
                   onChange={handleAvatarUpload}
                   className="hidden"
                 />
               </label>
               <p className="text-[11px] text-[var(--qm-muted)]">
-                {isGuest ? 'Sign in to upload custom photos, or choose a preset below.' : 'PNG/JPG up to 4 MB via Firebase Storage.'}
+                PNG/JPG up to 4 MB via Firebase Storage, or pick a preset below.
               </p>
             </div>
           </div>
@@ -584,51 +505,6 @@ export function SettingsPage() {
         </form>
       </Modal>
 
-      {/* CHANGE PASSWORD MODAL */}
-      <Modal open={pwdOpen} onClose={() => setPwdOpen(false)} title="Change Password" subtitle="Applies to Email & Password accounts.">
-        <form onSubmit={handleChangePassword} className="space-y-4">
-          <div>
-            <label className="block text-xs font-bold text-[var(--qm-muted)] mb-1.5" htmlFor="new-pwd">
-              New Password
-            </label>
-            <input
-              id="new-pwd"
-              type="password"
-              required
-              minLength={6}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full min-h-[46px] px-4 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-text)] border-2 border-[var(--qm-border-subtle)] text-sm"
-            />
-          </div>
-          <div>
-            <label className="block text-xs font-bold text-[var(--qm-muted)] mb-1.5" htmlFor="confirm-pwd">
-              Confirm New Password
-            </label>
-            <input
-              id="confirm-pwd"
-              type="password"
-              required
-              minLength={6}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              className="w-full min-h-[46px] px-4 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-text)] border-2 border-[var(--qm-border-subtle)] text-sm"
-            />
-          </div>
-          <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setPwdOpen(false)} className="px-4 py-2.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] text-sm font-bold">
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={changingPwd}
-              className="qm-btn-tactile px-5 py-2.5 rounded-xl bg-[var(--qm-primary)] text-[var(--qm-primary-ink)] text-sm font-bold disabled:opacity-50"
-            >
-              {changingPwd ? 'Updating...' : 'Update Password'}
-            </button>
-          </div>
-        </form>
-      </Modal>
 
       {/* PRIVACY / TERMS / ABOUT MODAL */}
       <Modal
