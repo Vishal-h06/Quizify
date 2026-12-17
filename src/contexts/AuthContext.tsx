@@ -11,22 +11,9 @@ import {
   updateProfile,
   type User,
 } from 'firebase/auth';
-import {
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  limit,
-  query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  where,
-} from 'firebase/firestore';
-import { auth, db, googleProvider, isFirebaseConfigured } from '../lib/firebase';
+import { auth, googleProvider, isFirebaseConfigured } from '../lib/firebase';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
-  generateFriendCode,
   PRESET_AVATARS,
   sanitizeImageUrl,
 } from '../lib/constants';
@@ -36,13 +23,6 @@ import {
   setStoredPlayerName,
 } from '../lib/playerIdentity';
 import type { UserProfile, UserSettings } from '../types/game';
-
-const DEFAULT_SETTINGS: UserSettings = {
-  soundEnabled: true,
-  vibrationEnabled: true,
-  appearance: 'dark',
-  colorTheme: 'forest',
-};
 
 interface AuthContextValue {
   playerId: string;
@@ -116,112 +96,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return user.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
   }, []);
 
-  const ensureUserDocuments = useCallback(
+  const syncUserProfile = useCallback(
     (user: User, preferredName?: string): Promise<UserProfile | null> => {
-      if (!isFirebaseConfigured || !user.emailVerified) {
-        return Promise.resolve(null);
-      }
+      if (!isFirebaseConfigured) return Promise.resolve(null);
 
       const inFlight = pendingLoadsRef.current.get(user.uid);
-      if (inFlight) return inFlight;
+      if (inFlight && !preferredName) return inFlight;
 
       const task = (async (): Promise<UserProfile | null> => {
-        const isBootstrap = isBootstrapAdminUser(user);
-        const userRef = doc(db, 'users', user.uid);
-        const snap = await getDoc(userRef);
-
-        let loadedProfile: UserProfile;
-
-        if (snap.exists()) {
-          loadedProfile = snap.data() as UserProfile;
-          if (loadedProfile.username) setStoredPlayerName(loadedProfile.username);
-        } else {
-          const rawName = (
-            preferredName ||
-            user.displayName ||
-            user.email?.split('@')[0] ||
-            'Trivia Player'
-          )
-            .replace(/[^a-zA-Z0-9 _.-]/g, '')
-            .trim()
-            .slice(0, 28);
-          const username = rawName.length >= 2 ? rawName : 'Trivia Player';
-          const photo = sanitizeImageUrl(user.photoURL || '') || PRESET_AVATARS[0].url;
-          const friendCode = generateFriendCode(user.uid);
-
-          loadedProfile = {
-            uid: user.uid,
-            username,
-            avatarUrl: photo.slice(0, 500),
-            role: isBootstrap ? 'admin' : 'player',
-            level: 1,
-            xp: 0,
-            totalPoints: 0,
-            gamesPlayed: 0,
-            questionsAnswered: 0,
-            correctAnswers: 0,
-            currentStreak: 0,
-            bestStreak: 0,
-            streakFreezes: 1,
-            lastPlayedDate: '',
-            friendCode,
-            friends: [],
-            unlockedBadges: [],
-            settings: DEFAULT_SETTINGS,
-            isPublicProfile: true,
-          };
-
-          await setDoc(userRef, {
-            ...loadedProfile,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          setStoredPlayerName(username);
+        const token = await user.getIdToken();
+        const res = await fetch('/api/profile/sync', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            preferredName: preferredName || user.displayName || undefined,
+            preferredAvatar: user.photoURL || undefined,
+          }),
+        });
+        if (!res.ok) return null;
+        const data = (await res.json()) as { profile?: UserProfile };
+        const loaded = data.profile || null;
+        if (loaded?.username) {
+          setStoredPlayerName(loaded.username);
         }
-
-        // Sync isolated PII email record in userPrivate/{uid}
-        const privRef = doc(db, 'userPrivate', user.uid);
-        const privSnap = await getDoc(privRef);
-        if (!privSnap.exists()) {
-          await setDoc(privRef, {
-            uid: user.uid,
-            email: (user.email || '').slice(0, 160),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        // Ensure userStats/{uid} exists
-        const statsRef = doc(db, 'userStats', user.uid);
-        const statsSnap = await getDoc(statsRef);
-        if (!statsSnap.exists()) {
-          await setDoc(statsRef, {
-            uid: user.uid,
-            categoryPlayed: {},
-            categoryCorrect: {},
-            masteryBest: {},
-            updatedAt: serverTimestamp(),
-          });
-        }
-
-        // Bootstrap admin record for BOOTSTRAP_ADMIN_EMAIL
-        if (isBootstrap) {
-          const adminRef = doc(db, 'admins', user.uid);
-          const adminSnap = await getDoc(adminRef);
-          if (!adminSnap.exists()) {
-            await setDoc(adminRef, {
-              uid: user.uid,
-              email: (user.email || '').slice(0, 160),
-              grantedAt: serverTimestamp(),
-              grantedBy: 'bootstrap',
-            });
-          }
-          if (loadedProfile.role !== 'admin') {
-            loadedProfile = { ...loadedProfile, role: 'admin' };
-          }
-        }
-
-        return loadedProfile;
+        return loaded;
       })().finally(() => {
         pendingLoadsRef.current.delete(user.uid);
       });
@@ -229,7 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       pendingLoadsRef.current.set(user.uid, task);
       return task;
     },
-    [isBootstrapAdminUser],
+    [],
   );
 
   useEffect(() => {
@@ -240,9 +141,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
-      if (user && user.emailVerified) {
+      if (user) {
         try {
-          const loaded = await ensureUserDocuments(user);
+          const loaded = await syncUserProfile(user);
           setProfile(loaded);
           if (loaded) {
             setGuestName(loaded.username);
@@ -259,26 +160,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => unsubscribe();
-  }, [ensureUserDocuments]);
+  }, [syncUserProfile]);
 
   const refreshProfile = useCallback(async () => {
-    if (!isFirebaseConfigured || !auth?.currentUser || !auth.currentUser.emailVerified) return;
+    if (!isFirebaseConfigured || !auth?.currentUser) return;
     try {
-      const snap = await getDoc(doc(db, 'users', auth.currentUser.uid));
-      if (snap.exists()) {
-        const data = snap.data() as UserProfile;
-        setProfile(data);
-        setGuestName(data.username);
-        setGuestAvatar(data.avatarUrl || PRESET_AVATARS[0].url);
-        setStoredPlayerName(data.username);
-      } else {
-        const created = await ensureUserDocuments(auth.currentUser);
-        setProfile(created);
+      const token = await auth.currentUser.getIdToken();
+      const res = await fetch('/api/profile', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return;
+      const data = (await res.json()) as { profile?: UserProfile };
+      if (data.profile) {
+        setProfile(data.profile);
+        setGuestName(data.profile.username);
+        setGuestAvatar(data.profile.avatarUrl || PRESET_AVATARS[0].url);
+        setStoredPlayerName(data.profile.username);
       }
     } catch (err) {
       console.error('Failed refreshing player profile:', err);
     }
-  }, [ensureUserDocuments]);
+  }, []);
 
   const loginWithGoogle = useCallback(async (): Promise<User> => {
     if (!isFirebaseConfigured || !auth) {
@@ -286,15 +188,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     try {
       const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user.emailVerified) {
-        const loaded = await ensureUserDocuments(cred.user);
-        setProfile(loaded);
-      }
+      const loaded = await syncUserProfile(cred.user);
+      setProfile(loaded);
       return cred.user;
     } catch (err) {
       throw new Error(formatAuthErrorMessage(err));
     }
-  }, [ensureUserDocuments]);
+  }, [syncUserProfile]);
 
   const loginWithEmail = useCallback(
     async (email: string, password: string): Promise<User> => {
@@ -303,16 +203,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
       try {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-        if (cred.user.emailVerified) {
-          const loaded = await ensureUserDocuments(cred.user);
-          setProfile(loaded);
-        }
+        const loaded = await syncUserProfile(cred.user);
+        setProfile(loaded);
         return cred.user;
       } catch (err) {
         throw new Error(formatAuthErrorMessage(err));
       }
     },
-    [ensureUserDocuments],
+    [syncUserProfile],
   );
 
   const registerWithEmail = useCallback(
@@ -333,16 +231,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setStoredPlayerName(cleanName);
         if (!cred.user.emailVerified) {
           await sendEmailVerification(cred.user).catch(() => {});
-        } else {
-          const loaded = await ensureUserDocuments(cred.user, cleanName);
-          setProfile(loaded);
         }
+        const loaded = await syncUserProfile(cred.user, cleanName);
+        setProfile(loaded);
         return cred.user;
       } catch (err) {
         throw new Error(formatAuthErrorMessage(err));
       }
     },
-    [ensureUserDocuments],
+    [syncUserProfile],
   );
 
   const sendPasswordReset = useCallback(async (email: string): Promise<void> => {
@@ -370,13 +267,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await reload(auth.currentUser);
     const updated = auth.currentUser;
     setFirebaseUser(updated);
-    if (updated.emailVerified) {
-      const loaded = await ensureUserDocuments(updated);
-      setProfile(loaded);
-      return true;
-    }
-    return false;
-  }, [ensureUserDocuments]);
+    const loaded = await syncUserProfile(updated);
+    setProfile(loaded);
+    return Boolean(updated.emailVerified);
+  }, [syncUserProfile]);
 
   const logout = useCallback(async (): Promise<void> => {
     if (!auth) return;
@@ -400,101 +294,100 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setGuestAvatar(nextAvatar);
       setStoredPlayerName(nextUsername);
 
-      if (!isFirebaseConfigured || !firebaseUser || !firebaseUser.emailVerified) return;
+      if (!isFirebaseConfigured || !firebaseUser) return;
 
-      const userRef = doc(db, 'users', firebaseUser.uid);
-      const snap = await getDoc(userRef);
-      if (!snap.exists()) {
-        await ensureUserDocuments(firebaseUser, nextUsername);
-      }
-      await updateDoc(userRef, {
-        username: nextUsername,
-        avatarUrl: nextAvatar,
-        updatedAt: serverTimestamp(),
+      const token = await firebaseUser.getIdToken();
+      await updateProfile(firebaseUser, {
+        displayName: nextUsername,
+        photoURL: nextAvatar.startsWith('http') ? nextAvatar : firebaseUser.photoURL,
+      }).catch(() => {});
+
+      const res = await fetch('/api/profile', {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ username: nextUsername, avatarUrl: nextAvatar }),
       });
-      setProfile((prev) =>
-        prev ? { ...prev, username: nextUsername, avatarUrl: nextAvatar } : null,
-      );
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error || 'Could not update profile.');
+      }
+      const data = (await res.json()) as { profile?: UserProfile };
+      if (data.profile) setProfile(data.profile);
     },
-    [ensureUserDocuments, firebaseUser, guestAvatar, guestName, profile],
+    [firebaseUser, guestAvatar, guestName, profile],
   );
 
   const saveUserSettings = useCallback(
     async (settings: UserSettings) => {
-      if (!isFirebaseConfigured || !firebaseUser || !firebaseUser.emailVerified) return;
+      if (!isFirebaseConfigured || !firebaseUser) return;
       try {
-        const userRef = doc(db, 'users', firebaseUser.uid);
-        const snap = await getDoc(userRef);
-        if (!snap.exists()) {
-          await ensureUserDocuments(firebaseUser);
-        }
-        await updateDoc(userRef, {
-          settings,
-          updatedAt: serverTimestamp(),
+        const token = await firebaseUser.getIdToken();
+        const res = await fetch('/api/profile/settings', {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ settings }),
         });
-        setProfile((prev) => (prev ? { ...prev, settings } : prev));
+        if (res.ok) {
+          const data = (await res.json()) as { profile?: UserProfile };
+          if (data.profile) setProfile(data.profile);
+        }
       } catch (err) {
-        console.error('Failed saving settings to Firestore:', err);
+        console.error('Failed saving settings:', err);
       }
     },
-    [ensureUserDocuments, firebaseUser],
+    [firebaseUser],
   );
 
   const addFriendByCode = useCallback(
     async (rawCode: string): Promise<UserProfile> => {
-      if (!isFirebaseConfigured || !firebaseUser || !firebaseUser.emailVerified) {
-        throw new Error('Sign in with a verified account to add friends.');
+      if (!isFirebaseConfigured || !firebaseUser) {
+        throw new Error('Sign in to add friends.');
       }
-      const currentProfile = profile || (await ensureUserDocuments(firebaseUser));
-      if (!currentProfile) throw new Error('Could not load your profile.');
-
-      const code = rawCode.trim().toUpperCase();
-      if (!code || code === currentProfile.friendCode) {
-        throw new Error('Enter a friend’s unique QuizMaster code.');
-      }
-      const q = query(
-        collection(db, 'users'),
-        where('isPublicProfile', '==', true),
-        where('friendCode', '==', code),
-        limit(1),
-      );
-      const snap = await getDocs(q);
-      if (snap.empty) {
-        throw new Error(`No player found with code "${code}".`);
-      }
-      const target = snap.docs[0].data() as UserProfile;
-      if (currentProfile.friends.includes(target.uid)) {
-        throw new Error(`${target.username} is already on your friends list.`);
-      }
-      const nextFriends = [...currentProfile.friends, target.uid].slice(0, 50);
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        friends: nextFriends,
-        updatedAt: serverTimestamp(),
+      const token = await firebaseUser.getIdToken();
+      const res = await fetch('/api/profile/friends', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ code: rawCode }),
       });
-      setProfile({ ...currentProfile, friends: nextFriends });
-      return target;
+      const data = (await res.json()) as { friend?: UserProfile; friends?: string[]; error?: string };
+      if (!res.ok || !data.friend) {
+        throw new Error(data.error || 'Could not add friend.');
+      }
+      setProfile((prev) => (prev && data.friends ? { ...prev, friends: data.friends } : prev));
+      return data.friend;
     },
-    [ensureUserDocuments, firebaseUser, profile],
+    [firebaseUser],
   );
 
   const removeFriendByUid = useCallback(
     async (friendUid: string) => {
-      if (!isFirebaseConfigured || !firebaseUser || !profile) return;
-      const nextFriends = profile.friends.filter((f) => f !== friendUid);
-      await updateDoc(doc(db, 'users', firebaseUser.uid), {
-        friends: nextFriends,
-        updatedAt: serverTimestamp(),
+      if (!isFirebaseConfigured || !firebaseUser) return;
+      const token = await firebaseUser.getIdToken();
+      const res = await fetch(`/api/profile/friends/${encodeURIComponent(friendUid)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` },
       });
-      setProfile((prev) => (prev ? { ...prev, friends: nextFriends } : prev));
+      if (res.ok) {
+        const data = (await res.json()) as { friends?: string[] };
+        setProfile((prev) => (prev && data.friends ? { ...prev, friends: data.friends } : prev));
+      }
     },
-    [firebaseUser, profile],
+    [firebaseUser],
   );
 
   const isGuest = !firebaseUser;
-  const needsEmailVerification = Boolean(firebaseUser && !firebaseUser.emailVerified);
+  const needsEmailVerification = false;
   const isAdmin = Boolean(
-    firebaseUser?.emailVerified &&
-      (profile?.role === 'admin' || isBootstrapAdminUser(firebaseUser)),
+    firebaseUser && (profile?.role === 'admin' || isBootstrapAdminUser(firebaseUser)),
   );
   const playerId = firebaseUser?.uid || guestId;
 

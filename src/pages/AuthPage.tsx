@@ -47,10 +47,10 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 's
   }, [initialMode]);
 
   useEffect(() => {
-    if (firebaseUser && firebaseUser.emailVerified) {
+    if (firebaseUser && !needsEmailVerification) {
       navigate(returnTo, { replace: true });
     }
-  }, [firebaseUser, navigate, returnTo]);
+  }, [firebaseUser, needsEmailVerification, navigate, returnTo]);
 
   const handleGoogleAuth = async () => {
     setErrorMsg('');
@@ -78,21 +78,13 @@ export function AuthPage({ initialMode = 'login' }: { initialMode?: 'login' | 's
         showToast('Password reset email sent! Check your inbox.', 'success');
         setMode('login');
       } else if (mode === 'signup') {
-        const user = await registerWithEmail(username, email, password);
-        if (user.emailVerified) {
-          showToast('Welcome to QuizMaster!', 'success');
-          navigate(returnTo, { replace: true });
-        } else {
-          showToast('Account created! Verify your email via the link we sent you.', 'success');
-        }
+        await registerWithEmail(username, email, password);
+        showToast('Account created! Welcome to QuizMaster!', 'success');
+        navigate(returnTo, { replace: true });
       } else {
-        const user = await loginWithEmail(email, password);
-        if (user.emailVerified) {
-          showToast('Welcome back!', 'success');
-          navigate(returnTo, { replace: true });
-        } else {
-          showToast('Please verify your email to sync stats & custom quizzes.', 'info');
-        }
+        await loginWithEmail(email, password);
+        showToast('Welcome back!', 'success');
+        navigate(returnTo, { replace: true });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Authentication failed.';

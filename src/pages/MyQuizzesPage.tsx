@@ -29,6 +29,7 @@ import {
   fetchAllCustomQuizzesAdmin,
   fetchCreatorQuizzes,
   fetchCustomQuizForEdit,
+  fetchPublicPublishedQuizzes,
   updateCustomQuizStatus,
 } from '../services/customQuizService';
 import { Modal } from '../components/ui/Modal';
@@ -63,6 +64,7 @@ export function MyQuizzesPage() {
   );
   const [adminScope, setAdminScope] = useState<'mine' | 'all'>('mine');
   const [quizzes, setQuizzes] = useState<CustomQuiz[]>([]);
+  const [starterQuizzes, setStarterQuizzes] = useState<CustomQuiz[]>([]);
   const [loading, setLoading] = useState(true);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -83,9 +85,16 @@ export function MyQuizzesPage() {
 
   const loadQuizzes = useCallback(async () => {
     if (!authReady) return;
-    if (!firebaseUser?.emailVerified) {
+    if (!firebaseUser) {
       setQuizzes([]);
-      setLoading(false);
+      try {
+        const pub = await fetchPublicPublishedQuizzes(12);
+        setStarterQuizzes(pub);
+      } catch {
+        setStarterQuizzes([]);
+      } finally {
+        setLoading(false);
+      }
       return;
     }
     setLoading(true);
@@ -246,93 +255,156 @@ export function MyQuizzesPage() {
 
   if (!firebaseUser || needsEmailVerification) {
     return (
-      <div className="max-w-xl mx-auto qm-card p-7 sm:p-9 text-center space-y-5 my-6">
-        <PenSquare className="w-11 h-11 mx-auto text-[#20BF78]" />
-        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
-          {needsEmailVerification ? 'Verify Your Email to Access Studio' : 'Sign In to Build & Manage Quizzes'}
-        </h1>
-        <p className="text-sm text-[var(--qm-secondary)]">
-          {needsEmailVerification
-            ? `Open the verification link sent to ${firebaseUser?.email} so you can create, publish, and analyze custom quizzes.`
-            : 'Sign in with Google or email to create unlimited quizzes, save drafts, and track participant analytics.'}
-        </p>
+      <div className="space-y-6 pb-8">
+        <div className="max-w-xl mx-auto qm-card p-7 sm:p-9 text-center space-y-5 my-4">
+          <PenSquare className="w-11 h-11 mx-auto text-[#20BF78]" />
+          <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
+            {needsEmailVerification ? 'Verify Your Email to Access Studio' : 'Sign In to Build & Manage Quizzes'}
+          </h1>
+          <p className="text-sm text-[var(--qm-secondary)]">
+            {needsEmailVerification
+              ? `Open the verification link sent to ${firebaseUser?.email} so you can create, publish, and analyze custom quizzes.`
+              : 'Sign in with Google or email to edit these starter quizzes, create unlimited quizzes, save drafts, and track participant analytics.'}
+          </p>
 
-        <div className="flex flex-wrap justify-center gap-2.5">
-          {!firebaseUser ? (
-            <>
-              <button
-                type="button"
-                disabled={googleBusy}
-                onClick={async () => {
-                  setGoogleBusy(true);
-                  try {
-                    await loginWithGoogle();
-                    showToast('Signed in with Google!', 'success');
-                  } catch (err) {
-                    showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
-                  } finally {
-                    setGoogleBusy(false);
+          <div className="flex flex-wrap justify-center gap-2.5">
+            {!firebaseUser ? (
+              <>
+                <button
+                  type="button"
+                  disabled={googleBusy}
+                  onClick={async () => {
+                    setGoogleBusy(true);
+                    try {
+                      await loginWithGoogle();
+                      showToast('Signed in with Google!', 'success');
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                    } finally {
+                      setGoogleBusy(false);
+                    }
+                  }}
+                  className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  <LogIn className="w-4 h-4" />
+                  {googleBusy ? 'Connecting...' : 'Continue with Google'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/login')}
+                  className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
+                >
+                  Email Sign In / Sign Up
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void resendVerification()
+                      .then(() => showToast('Verification email sent!', 'success'))
+                      .catch((e) => showToast(e instanceof Error ? e.message : 'Could not resend.', 'error'))
                   }
-                }}
-                className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
-              >
-                <LogIn className="w-4 h-4" />
-                {googleBusy ? 'Connecting...' : 'Continue with Google'}
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('/login')}
-                className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
-              >
-                Email Sign In / Sign Up
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() =>
-                  void resendVerification()
-                    .then(() => showToast('Verification email sent!', 'success'))
-                    .catch((e) => showToast(e instanceof Error ? e.message : 'Could not resend.', 'error'))
-                }
-                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-sm font-extrabold text-[var(--qm-heading)] cursor-pointer"
-              >
-                Resend Email
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  void reloadAuthUser().then((ok) =>
-                    showToast(ok ? 'Email verified!' : 'Not verified yet — check your inbox.', ok ? 'success' : 'info'),
-                  )
-                }
-                className="qm-btn-tactile min-h-[44px] px-5 py-2 rounded-xl bg-[#20BF78] text-white text-sm font-extrabold cursor-pointer"
-              >
-                I Verified — Continue
-              </button>
-            </>
-          )}
+                  className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-sm font-extrabold text-[var(--qm-heading)] cursor-pointer"
+                >
+                  Resend Email
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void reloadAuthUser().then((ok) =>
+                      showToast(ok ? 'Email verified!' : 'Not verified yet — check your inbox.', ok ? 'success' : 'info'),
+                    )
+                  }
+                  className="qm-btn-tactile min-h-[44px] px-5 py-2 rounded-xl bg-[#20BF78] text-white text-sm font-extrabold cursor-pointer"
+                >
+                  I Verified — Continue
+                </button>
+              </>
+            )}
+          </div>
+
+          <form
+            onSubmit={handleJoinByCode}
+            className="pt-4 border-t border-[var(--qm-border-subtle)] flex items-center justify-center gap-2"
+          >
+            <input
+              type="text"
+              value={joinCodeInput}
+              onChange={(e) => setJoinCodeInput(e.target.value)}
+              placeholder="Have a Quiz Code?"
+              className="w-44 px-3.5 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] text-xs font-bold text-[var(--qm-heading)] placeholder:text-[var(--qm-muted)] uppercase"
+            />
+            <button
+              type="submit"
+              className="px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-xs font-extrabold text-[var(--qm-heading)] cursor-pointer"
+            >
+              Open
+            </button>
+          </form>
         </div>
 
-        <form
-          onSubmit={handleJoinByCode}
-          className="pt-4 border-t border-[var(--qm-border-subtle)] flex items-center justify-center gap-2"
-        >
-          <input
-            type="text"
-            value={joinCodeInput}
-            onChange={(e) => setJoinCodeInput(e.target.value)}
-            placeholder="Have a Quiz Code?"
-            className="w-44 px-3.5 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] text-xs font-bold text-[var(--qm-heading)] placeholder:text-[var(--qm-muted)] uppercase"
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-xs font-extrabold text-[var(--qm-heading)] cursor-pointer"
-          >
-            Open
-          </button>
-        </form>
+        {starterQuizzes.length > 0 && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-xl font-bold text-[var(--qm-heading)]">
+                Starter Quizzes ({starterQuizzes.length})
+              </h2>
+              <span className="text-xs font-bold text-[var(--qm-secondary)]">
+                Sign in to edit or create your own
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
+              {starterQuizzes.map((quiz) => {
+                const safeCover = sanitizeImageUrl(quiz.coverImageUrl);
+                return (
+                  <article key={quiz.id} className="qm-card overflow-hidden flex flex-col justify-between">
+                    <div>
+                      <div className="relative h-36 bg-[var(--qm-surface-alt)] border-b border-[var(--qm-border-subtle)] overflow-hidden">
+                        {safeCover ? (
+                          <img src={safeCover} alt={quiz.title} className="w-full h-full object-cover" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#192D24] to-[#0B1E16]">
+                            <Sparkles className="w-10 h-10 text-[#20BF78]" />
+                          </div>
+                        )}
+                        <span className="absolute top-3 left-3 px-2.5 py-1 rounded-lg text-[11px] font-extrabold uppercase bg-[#20BF78] text-white border border-[#E8E4D5]">
+                          {quiz.status}
+                        </span>
+                        <span className="absolute bottom-2.5 right-2.5 px-2.5 py-0.5 rounded-lg bg-[#07140F]/85 text-[#FFE681] font-mono text-xs font-extrabold border border-[#E8E4D5]/40">
+                          {quiz.shareCode}
+                        </span>
+                      </div>
+                      <div className="p-4 space-y-2">
+                        <p className="text-xs font-extrabold text-[#60A5FA] uppercase tracking-wider">
+                          {quiz.categoryName} · {quiz.difficulty}
+                        </p>
+                        <h3 className="font-display text-lg font-bold text-[var(--qm-heading)]">
+                          {quiz.title}
+                        </h3>
+                        <p className="text-xs text-[var(--qm-secondary)] line-clamp-2">
+                          {quiz.description}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="px-4 pb-4 pt-2 border-t border-[var(--qm-border-subtle)] flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-[var(--qm-muted)]">
+                        {quiz.questionCount} Questions · {quiz.totalPoints} pts
+                      </span>
+                      <Link
+                        to={`/quiz/${quiz.shareCode}`}
+                        className="px-4 py-2 rounded-xl bg-[#20BF78] text-white font-extrabold text-xs hover:brightness-110 transition"
+                      >
+                        Open Quiz
+                      </Link>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
     );
   }

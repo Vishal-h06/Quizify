@@ -58,6 +58,7 @@ export function sanitizeImageUrl(url: string): string {
   const trimmed = (url || '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (trimmed.startsWith('/uploads/') && !trimmed.includes('..')) return trimmed;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {

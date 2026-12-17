@@ -62,7 +62,7 @@ export function StatsPage() {
         if (!active) return;
         setCategories(cats);
 
-        if (firebaseUser?.emailVerified && profile) {
+        if (firebaseUser && profile) {
           const [sess, stats] = await Promise.all([
             fetchUserGameSessions(firebaseUser.uid).catch(() => []),
             fetchUserCategoryStats(firebaseUser.uid).catch(() => null),

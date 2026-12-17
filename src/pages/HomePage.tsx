@@ -84,7 +84,7 @@ export function HomePage() {
       setCategories(cats);
       setGameConfig(cfg);
 
-      if (firebaseUser?.emailVerified && profile) {
+      if (firebaseUser && profile) {
         const [attempts, stats, friendDocs] = await Promise.all([
           fetchUserDailyAttempts(firebaseUser.uid).catch(() => []),
           fetchUserCategoryStats(firebaseUser.uid).catch(() => null),
@@ -108,7 +108,7 @@ export function HomePage() {
   useEffect(() => {
     loadHub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firebaseUser?.uid, firebaseUser?.emailVerified, profile?.gamesPlayed]);
+  }, [firebaseUser?.uid, profile?.gamesPlayed]);
 
   const handleQuickGoogleSignIn = async () => {
     setGoogleBusy(true);

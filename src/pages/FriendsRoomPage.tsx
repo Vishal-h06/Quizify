@@ -50,7 +50,7 @@ export function FriendsRoomPage() {
 
   const displayName = profile?.username || guestName || 'Player';
   const avatarUrl = profile?.avatarUrl || guestAvatar;
-  const verifiedUid = firebaseUser?.emailVerified ? firebaseUser.uid : null;
+  const verifiedUid = firebaseUser ? firebaseUser.uid : null;
 
   const liveAuthRef = useRef({
     verifiedUid,

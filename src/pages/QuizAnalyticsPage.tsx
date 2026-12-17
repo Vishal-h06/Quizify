@@ -24,6 +24,13 @@ import { ShareQuizModal } from '../components/quiz/ShareQuizModal';
 import type { CustomQuiz, CustomQuizAttempt, CustomQuizQuestionWithKey } from '../types/game';
 
 function formatAttemptDate(ts: unknown): string {
+  if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+    return new Date(ts).toLocaleString();
+  }
+  if (typeof ts === 'string' && ts.trim()) {
+    const parsed = Date.parse(ts);
+    if (!Number.isNaN(parsed)) return new Date(parsed).toLocaleString();
+  }
   const millis = (ts as { toMillis?: () => number })?.toMillis?.();
   if (!millis) return 'Just now';
   return new Date(millis).toLocaleString();
@@ -44,7 +51,7 @@ export function QuizAnalyticsPage() {
 
   useEffect(() => {
     if (!quizId || !authReady) return;
-    if (!firebaseUser?.emailVerified) {
+    if (!firebaseUser) {
       setLoading(false);
       return;
     }

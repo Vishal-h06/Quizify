@@ -193,7 +193,7 @@ export function CreateQuizPage() {
       return;
     }
     if (!authReady) return;
-    if (!firebaseUser?.emailVerified) {
+    if (!firebaseUser) {
       setLoading(false);
       return;
     }
@@ -520,8 +520,8 @@ export function CreateQuizPage() {
   };
 
   const handleSave = async (targetStatus: CustomQuizStatus) => {
-    if (!firebaseUser?.emailVerified) {
-      showToast('Please sign in with a verified account before saving.', 'error');
+    if (!firebaseUser) {
+      showToast('Please sign in before saving.', 'error');
       navigate('/login');
       return;
     }

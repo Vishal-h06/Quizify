@@ -103,7 +103,7 @@ export function QuizPlayPage() {
   const timedOutQuestionIdRef = useRef<string | null>(null);
 
   const [useLocalFallback, setUseLocalFallback] = useState(false);
-  const canPersistVerified = Boolean(firebaseUser && firebaseUser.emailVerified);
+  const canPersistVerified = Boolean(firebaseUser);
 
   useEffect(() => {
     return () => {

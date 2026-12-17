@@ -149,7 +149,7 @@ export function AdminDashboardPage() {
       showToast(
         res.categoriesAdded === 0 && res.questionsAdded === 0
           ? 'Starter categories and questions are already loaded!'
-          : `Added ${res.categoriesAdded} categories and ${res.questionsAdded} questions to Firestore!`,
+          : `Added ${res.categoriesAdded} categories and ${res.questionsAdded} questions!`,
         'success',
       );
       await loadAll();
@@ -198,9 +198,7 @@ export function AdminDashboardPage() {
       showToast('Question image uploaded!', 'success');
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? `${err.message} (Enable Firebase Storage in Firebase Console or paste an HTTPS image URL.)`
-          : 'Image upload failed.',
+        err instanceof Error ? err.message : 'Image upload failed.',
         'error',
       );
     } finally {
@@ -228,7 +226,7 @@ export function AdminDashboardPage() {
         imageUrl: qImageUrl,
         active: qActive,
       });
-      showToast(editingQId ? 'Question updated!' : 'Question added to Firestore!', 'success');
+      showToast(editingQId ? 'Question updated!' : 'Question added!', 'success');
       setQModalOpen(false);
       await loadAll();
     } catch (err) {
@@ -869,7 +867,7 @@ export function AdminDashboardPage() {
 
           {/* Optional Question Image */}
           <div className="space-y-1.5">
-            <label className="block text-xs font-bold text-[var(--qm-muted)]">Question Image (optional URL or Storage upload)</label>
+            <label className="block text-xs font-bold text-[var(--qm-muted)]">Question Image (optional URL or image upload)</label>
             <div className="flex gap-2">
               <input
                 type="url"

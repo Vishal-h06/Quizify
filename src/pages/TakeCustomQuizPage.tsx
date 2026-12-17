@@ -58,8 +58,8 @@ export function TakeCustomQuizPage() {
       setQuestions(loaded.questions);
 
       const [mine, board] = await Promise.all([
-        firebaseUser?.emailVerified
-          ? fetchMyAttemptsForQuiz(loaded.quiz.id, firebaseUser.uid)
+        Boolean(firebaseUser)
+          ? fetchMyAttemptsForQuiz(loaded.quiz.id, firebaseUser!.uid)
           : Promise.resolve([]),
         loaded.quiz.settings.enableLeaderboard
           ? fetchQuizLeaderboard(loaded.quiz.id)

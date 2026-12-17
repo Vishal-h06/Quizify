@@ -8,61 +8,77 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { getApps, initializeApp } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
 import { DEFAULT_CATEGORIES, TRIVIA_VAULT, type VaultQuestion } from './server/triviaVault.ts';
+import {
+  generateFriendCode,
+  getStore,
+  hashPrompt,
+  provisionStarterCustomQuizzesForUser,
+  saveStore,
+  seedStarterVaultIntoStore,
+  UPLOADS_DIR,
+  type StoredCustomQuiz,
+  type StoredCustomQuizKey,
+  type StoredCustomQuizQuestion,
+  type StoredUserProfile,
+} from './server/localStore.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Load Firebase applet config (non-secret client identifiers used for Firestore REST path)
-const firebaseConfigPath = path.resolve(__dirname, 'firebase-applet-config.json');
-const firebaseConfig = fs.existsSync(firebaseConfigPath)
-  ? JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'))
-  : { projectId: '', firestoreDatabaseId: '(default)' };
-
-const PROJECT_ID: string = firebaseConfig.projectId || '';
-const DATABASE_ID: string = firebaseConfig.firestoreDatabaseId || '(default)';
-
+const PROJECT_ID = 'quizify-94416';
+const BOOTSTRAP_ADMIN_EMAIL = 'surajamrocksat@gmail.com';
 const MATCH_HMAC_KEY = process.env.QUIZMASTER_MATCH_SECRET || crypto.randomBytes(32).toString('hex');
 
-const adminAuthApp =
-  PROJECT_ID && PROJECT_ID !== 'remixed-project-id'
-    ? getApps().length
-      ? getApps()[0]
-      : initializeApp({ projectId: PROJECT_ID })
-    : null;
+const adminAuthApp = getApps().length ? getApps()[0] : initializeApp({ projectId: PROJECT_ID });
+
+const ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+
+function isValidId(val: unknown): val is string {
+  return typeof val === 'string' && ID_REGEX.test(val);
+}
 
 interface VerifiedCaller {
   uid: string;
   email: string;
-  idToken: string;
+  emailVerified: boolean;
+  name: string;
+  picture: string;
 }
 
-async function requireVerifiedUser(req: express.Request, res: express.Response): Promise<VerifiedCaller | null> {
-  if (!adminAuthApp) {
-    res.status(503).json({ error: 'Authentication service is not configured.' });
-    return null;
-  }
+async function verifyBearerCaller(req: express.Request): Promise<VerifiedCaller | null> {
   const authHeader = req.headers.authorization || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match || !match[1]) {
+  if (!match || !match[1]) return null;
+  const idToken = match[1].trim();
+  const decoded = await getAuth(adminAuthApp).verifyIdToken(idToken);
+  if (!decoded?.uid || !isValidId(decoded.uid)) {
+    throw new Error('Invalid authentication token.');
+  }
+  return {
+    uid: decoded.uid,
+    email: typeof decoded.email === 'string' ? decoded.email : '',
+    emailVerified: Boolean(decoded.email_verified),
+    name: typeof decoded.name === 'string' ? decoded.name : '',
+    picture: typeof decoded.picture === 'string' ? decoded.picture : '',
+  };
+}
+
+async function requireAuthenticatedUser(
+  req: express.Request,
+  res: express.Response,
+): Promise<VerifiedCaller | null> {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
     res.status(401).json({ error: 'Sign in required to save progress or submit quizzes.' });
     return null;
   }
-  const idToken = match[1].trim();
   try {
-    const decoded = await getAuth(adminAuthApp).verifyIdToken(idToken);
-    if (!decoded?.uid || !isValidId(decoded.uid)) {
-      res.status(401).json({ error: 'Invalid authentication token.' });
+    const caller = await verifyBearerCaller(req);
+    if (!caller) {
+      res.status(401).json({ error: 'Sign in required to save progress or submit quizzes.' });
       return null;
     }
-    if (!decoded.email_verified) {
-      res.status(403).json({ error: 'Please verify your email address before continuing.' });
-      return null;
-    }
-    return {
-      uid: decoded.uid,
-      email: typeof decoded.email === 'string' ? decoded.email : '',
-      idToken,
-    };
+    return caller;
   } catch (err) {
     console.warn('verifyIdToken failed:', err instanceof Error ? err.message : err);
     res.status(401).json({ error: 'Your session expired. Please sign in again.' });
@@ -70,10 +86,36 @@ async function requireVerifiedUser(req: express.Request, res: express.Response):
   }
 }
 
-const ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
+function isCallerAdmin(caller: VerifiedCaller): boolean {
+  const store = getStore();
+  if (
+    caller.emailVerified &&
+    caller.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+  ) {
+    return true;
+  }
+  return store.users[caller.uid]?.role === 'admin';
+}
 
-function isValidId(val: unknown): val is string {
-  return typeof val === 'string' && ID_REGEX.test(val);
+function sanitizeImageUrl(url: string): string {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/src/assets/')) return trimmed;
+  if (trimmed.startsWith('/uploads/') && !trimmed.includes('..')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.toString();
+    }
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function toPublicProfile(u: StoredUserProfile): Omit<StoredUserProfile, 'email'> {
+  const { email: _omitted, ...safe } = u;
+  return safe;
 }
 
 function getDateKey(date = new Date()): string {
@@ -101,216 +143,6 @@ function levelFromXp(xp: number): number {
   return Math.max(1, Math.floor(Math.sqrt(xp / 120)) + 1);
 }
 
-// ============================================================================
-// FIRESTORE REST HELPERS
-// ============================================================================
-function firestoreBaseUrl(): string {
-  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(PROJECT_ID)}/databases/${encodeURIComponent(DATABASE_ID)}`;
-}
-
-function docName(docPath: string): string {
-  return `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/${docPath}`;
-}
-
-type FsValue =
-  | { stringValue: string }
-  | { integerValue: string }
-  | { doubleValue: number }
-  | { booleanValue: boolean }
-  | { nullValue: null }
-  | { timestampValue: string }
-  | { arrayValue: { values?: FsValue[] } }
-  | { mapValue: { fields?: Record<string, FsValue> } };
-
-function toFsValue(val: unknown): FsValue {
-  if (val === null || val === undefined) return { nullValue: null };
-  if (typeof val === 'boolean') return { booleanValue: val };
-  if (typeof val === 'number') {
-    if (Number.isInteger(val)) return { integerValue: String(val) };
-    return { doubleValue: val };
-  }
-  if (typeof val === 'string') return { stringValue: val };
-  if (Array.isArray(val)) {
-    return { arrayValue: { values: val.map((item) => toFsValue(item)) } };
-  }
-  if (typeof val === 'object') {
-    const fields: Record<string, FsValue> = {};
-    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-      if (v !== undefined) fields[k] = toFsValue(v);
-    }
-    return { mapValue: { fields } };
-  }
-  return { stringValue: String(val) };
-}
-
-function fromFsValue(v: FsValue | undefined): unknown {
-  if (!v) return undefined;
-  if ('stringValue' in v) return v.stringValue;
-  if ('integerValue' in v) return Number(v.integerValue);
-  if ('doubleValue' in v) return Number(v.doubleValue);
-  if ('booleanValue' in v) return v.booleanValue;
-  if ('nullValue' in v) return null;
-  if ('timestampValue' in v) return v.timestampValue;
-  if ('arrayValue' in v) return (v.arrayValue.values || []).map((x) => fromFsValue(x));
-  if ('mapValue' in v) {
-    const out: Record<string, unknown> = {};
-    for (const [k, fv] of Object.entries(v.mapValue.fields || {})) {
-      out[k] = fromFsValue(fv);
-    }
-    return out;
-  }
-  return undefined;
-}
-
-function parseFsDoc(doc: { name?: string; fields?: Record<string, FsValue> } | null | undefined): Record<string, unknown> | null {
-  if (!doc || !doc.fields) return null;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(doc.fields)) {
-    out[k] = fromFsValue(v);
-  }
-  return out;
-}
-
-function toFsFields(obj: Record<string, unknown>): Record<string, FsValue> {
-  const fields: Record<string, FsValue> = {};
-  for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) fields[k] = toFsValue(v);
-  }
-  return fields;
-}
-
-async function fsGetDoc(docPath: string, idToken?: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${firestoreBaseUrl()}/documents/${docPath}`, {
-    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
-  });
-  if (res.status === 404) return null;
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Firestore GET ${docPath} failed (${res.status}): ${text}`);
-  }
-  const data = await res.json();
-  return parseFsDoc(data);
-}
-
-async function fsBatchGet(docPaths: string[], idToken?: string): Promise<Map<string, Record<string, unknown>>> {
-  const result = new Map<string, Record<string, unknown>>();
-  if (!docPaths.length) return result;
-  const uniquePaths = Array.from(new Set(docPaths));
-  const chunkSize = 80;
-  for (let i = 0; i < uniquePaths.length; i += chunkSize) {
-    const chunk = uniquePaths.slice(i, i + chunkSize);
-    const res = await fetch(`${firestoreBaseUrl()}/documents:batchGet`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-      },
-      body: JSON.stringify({
-        documents: chunk.map((p) => docName(p)),
-      }),
-    });
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Firestore batchGet failed (${res.status}): ${text}`);
-    }
-    const items = (await res.json()) as Array<{ found?: { name: string; fields?: Record<string, FsValue> } }>;
-    for (const item of items) {
-      if (item.found?.name) {
-        const prefix = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/`;
-        const rel = item.found.name.startsWith(prefix) ? item.found.name.slice(prefix.length) : item.found.name;
-        const parsed = parseFsDoc(item.found);
-        if (parsed) result.set(rel, parsed);
-      }
-    }
-  }
-  return result;
-}
-
-async function fsCommit(writes: unknown[], idToken?: string): Promise<void> {
-  const res = await fetch(`${firestoreBaseUrl()}/documents:commit`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-    },
-    body: JSON.stringify({ writes }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Firestore commit failed (${res.status}): ${text}`);
-  }
-}
-
-async function fsListCollection(
-  collectionPath: string,
-  idToken?: string,
-): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-  const out: Array<{ id: string; data: Record<string, unknown> }> = [];
-  let pageToken = '';
-  const prefix = `projects/${PROJECT_ID}/databases/${DATABASE_ID}/documents/${collectionPath}/`;
-  for (let page = 0; page < 10; page += 1) {
-    const qs = new URLSearchParams({ pageSize: '300' });
-    if (pageToken) qs.set('pageToken', pageToken);
-    const res = await fetch(`${firestoreBaseUrl()}/documents/${collectionPath}?${qs.toString()}`, {
-      headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
-    });
-    if (res.status === 404) break;
-    if (!res.ok) {
-      const text = await res.text();
-      throw new Error(`Firestore LIST ${collectionPath} failed (${res.status}): ${text}`);
-    }
-    const body = (await res.json()) as {
-      documents?: Array<{ name: string; fields?: Record<string, FsValue> }>;
-      nextPageToken?: string;
-    };
-    for (const rawDoc of body.documents || []) {
-      const parsed = parseFsDoc(rawDoc);
-      if (parsed && rawDoc.name) {
-        const id = rawDoc.name.startsWith(prefix)
-          ? rawDoc.name.slice(prefix.length)
-          : rawDoc.name.split('/').pop() || '';
-        out.push({ id, data: parsed });
-      }
-    }
-    if (!body.nextPageToken) break;
-    pageToken = body.nextPageToken;
-  }
-  return out;
-}
-
-async function fsRunQuery(
-  structuredQuery: Record<string, unknown>,
-  idToken?: string,
-): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
-  const res = await fetch(`${firestoreBaseUrl()}/documents:runQuery`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
-    },
-    body: JSON.stringify({ structuredQuery }),
-  });
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Firestore runQuery failed (${res.status}): ${text}`);
-  }
-  const rows = (await res.json()) as Array<{ document?: { name: string; fields?: Record<string, FsValue> } }>;
-  const out: Array<{ id: string; data: Record<string, unknown> }> = [];
-  for (const row of rows) {
-    if (row.document?.name) {
-      const parsed = parseFsDoc(row.document);
-      if (parsed) {
-        const id = row.document.name.split('/').pop() || '';
-        out.push({ id, data: parsed });
-      }
-    }
-  }
-  return out;
-}
-
-// ============================================================================
-// BADGE EVALUATION ENGINE
-// ============================================================================
 function evaluateBadges(params: {
   existingBadges: string[];
   mode: string;
@@ -336,6 +168,34 @@ function evaluateBadges(params: {
   if (params.gamesPlayed >= 10) set.add('veteran-player');
   if (params.totalPoints >= 25000) set.add('trivia-legend');
   return Array.from(set).slice(0, 30);
+}
+
+function shuffleWithSeed<T>(items: T[], seedStr?: string): T[] {
+  const arr = [...items];
+  if (seedStr) {
+    let hash = 2166136261;
+    for (let i = 0; i < seedStr.length; i++) {
+      hash ^= seedStr.charCodeAt(i);
+      hash = Math.imul(hash, 16777619);
+    }
+    const rand = () => {
+      hash += 0x6d2b79f5;
+      let t = hash;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    return arr;
+  }
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
 }
 
 // ============================================================================
@@ -373,51 +233,45 @@ function pickVaultQuestions(
   seedStr?: string,
   allowSupplement = false,
 ): VaultQuestion[] {
-  const pool =
+  const store = getStore();
+  const activeQuestions: VaultQuestion[] = Object.values(store.questions)
+    .filter((q) => q.active !== false && store.questionKeys[q.id])
+    .map((q) => ({
+      id: q.id,
+      categoryId: q.categoryId,
+      text: q.text,
+      options: q.options,
+      difficulty: q.difficulty,
+      points: q.points,
+      imageUrl: q.imageUrl,
+      correctIndex: store.questionKeys[q.id].correctIndex,
+      explanation: store.questionKeys[q.id].explanation,
+    }));
+
+  const poolSource = activeQuestions.length > 0 ? activeQuestions : TRIVIA_VAULT;
+  const filtered =
     categoryId === 'overall' || categoryId === 'all' || !categoryId
-      ? [...TRIVIA_VAULT]
-      : TRIVIA_VAULT.filter((q) => q.categoryId === categoryId);
+      ? poolSource
+      : poolSource.filter((q) => q.categoryId === categoryId);
 
-  const source = pool.length > 0 ? [...pool] : [...TRIVIA_VAULT];
+  const source = shuffleWithSeed(filtered.length > 0 ? filtered : poolSource, seedStr);
 
-  // Deterministic shuffle for daily challenge, random shuffle otherwise
-  if (seedStr) {
-    let hash = 2166136261;
-    for (let i = 0; i < seedStr.length; i++) {
-      hash ^= seedStr.charCodeAt(i);
-      hash = Math.imul(hash, 16777619);
-    }
-    const rand = () => {
-      hash += 0x6d2b79f5;
-      let t = hash;
-      t = Math.imul(t ^ (t >>> 15), t | 1);
-      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-    for (let i = source.length - 1; i > 0; i--) {
-      const j = Math.floor(rand() * (i + 1));
-      [source[i], source[j]] = [source[j], source[i]];
-    }
-  } else {
-    for (let i = source.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [source[i], source[j]] = [source[j], source[i]];
-    }
-  }
-
-  // Only supplement with extra categories when explicitly allowed (e.g., Blitz/Survival endurance)
   if (allowSupplement && source.length < count && categoryId !== 'overall' && categoryId !== 'all') {
-    const extras = TRIVIA_VAULT.filter((q) => q.categoryId !== categoryId);
-    for (let i = extras.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [extras[i], extras[j]] = [extras[j], extras[i]];
-    }
+    const extras = shuffleWithSeed(poolSource.filter((q) => q.categoryId !== categoryId));
     return [...source, ...extras].slice(0, count);
   }
   return source.slice(0, Math.min(count, source.length));
 }
 
-function stripQuestionSecret(q: VaultQuestion) {
+function stripQuestionSecret(q: {
+  id: string;
+  categoryId: string;
+  text: string;
+  options: [string, string, string, string];
+  difficulty: 'easy' | 'medium' | 'hard';
+  points: number;
+  imageUrl: string;
+}) {
   return {
     id: q.id,
     categoryId: q.categoryId,
@@ -522,7 +376,12 @@ function serializeRoom(room: LiveRoom) {
     totalQuestions: room.questions.length,
     questionEndsAt: room.questionEndsAt,
     players,
-    question: room.phase === 'QUESTION' || room.phase === 'REVEAL' ? (currentQ ? stripQuestionSecret(currentQ) : null) : null,
+    question:
+      room.phase === 'QUESTION' || room.phase === 'REVEAL'
+        ? currentQ
+          ? stripQuestionSecret(currentQ)
+          : null
+        : null,
     reveal:
       room.phase === 'REVEAL' && currentQ
         ? {
@@ -620,39 +479,402 @@ function revealRoomQuestion(room: LiveRoom) {
   }, 4200);
 }
 
+function ensureUserRecord(
+  caller: VerifiedCaller,
+  preferredName?: string,
+  preferredAvatar?: string,
+): StoredUserProfile {
+  const store = getStore();
+  const isBootstrap =
+    caller.emailVerified &&
+    caller.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  const now = Date.now();
+
+  let user = store.users[caller.uid];
+  if (!user) {
+    const rawName = (preferredName || caller.name || caller.email.split('@')[0] || 'Trivia Player')
+      .replace(/[^a-zA-Z0-9 _.-]/g, '')
+      .trim()
+      .slice(0, 28);
+    const username = rawName.length >= 2 ? rawName : 'Trivia Player';
+    const avatarUrl =
+      sanitizeImageUrl(preferredAvatar || caller.picture || '') ||
+      '/src/assets/images/avatar_forest_fox_1796754443029.jpg';
+
+    user = {
+      uid: caller.uid,
+      email: caller.email,
+      username,
+      avatarUrl: avatarUrl.slice(0, 500),
+      role: isBootstrap ? 'admin' : 'player',
+      level: 1,
+      xp: 0,
+      totalPoints: 0,
+      gamesPlayed: 0,
+      questionsAnswered: 0,
+      correctAnswers: 0,
+      currentStreak: 0,
+      bestStreak: 0,
+      streakFreezes: 1,
+      lastPlayedDate: '',
+      friendCode: generateFriendCode(caller.uid),
+      friends: [],
+      unlockedBadges: [],
+      settings: {
+        soundEnabled: true,
+        vibrationEnabled: true,
+        appearance: 'dark',
+        colorTheme: 'forest',
+      },
+      isPublicProfile: true,
+      createdAt: now,
+      updatedAt: now,
+    };
+    store.users[caller.uid] = user;
+  } else if (isBootstrap && user.role !== 'admin') {
+    user.role = 'admin';
+    user.updatedAt = now;
+  }
+
+  if (!store.userStats[caller.uid]) {
+    store.userStats[caller.uid] = {
+      uid: caller.uid,
+      categoryPlayed: {},
+      categoryCorrect: {},
+      masteryBest: {},
+      updatedAt: now,
+    };
+  }
+
+  provisionStarterCustomQuizzesForUser(store, caller.uid, user.username);
+
+  saveStore();
+  return user;
+}
+
 // ============================================================================
 // EXPRESS APPLICATION
 // ============================================================================
 async function startServer() {
+  getStore(); // Ensure local store initialized
+
   const app = express();
   const server = http.createServer(app);
-  app.use(express.json({ limit: '512kb' }));
+  app.use(express.json({ limit: '8mb' }));
+  app.use('/uploads', express.static(UPLOADS_DIR));
 
   // Health Check
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, service: 'quizmaster', firebaseConfigured: Boolean(PROJECT_ID && PROJECT_ID !== 'remixed-project-id') });
+    res.json({ ok: true, service: 'quizmaster', authOnlyFirebase: true, projectId: PROJECT_ID });
   });
 
   app.get('/healthz', (_req, res) => {
     res.status(200).send('ok');
   });
 
-  // Starter seed vault
-  app.get('/api/seed-vault', async (_req, res) => {
+  // Image asset upload (local storage only, NO Firebase Storage)
+  app.post('/api/upload', async (req, res) => {
     try {
-      return res.json({ categories: DEFAULT_CATEGORIES, questions: TRIVIA_VAULT });
+      const caller = await requireAuthenticatedUser(req, res);
+      if (!caller) return;
+      const { folder = 'uploads', contentType = 'image/jpeg', dataBase64 } = req.body || {};
+      if (typeof dataBase64 !== 'string' || !dataBase64) {
+        return res.status(400).json({ error: 'Missing image data.' });
+      }
+      const extMap: Record<string, string> = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+      };
+      const ext = extMap[String(contentType).toLowerCase()];
+      if (!ext) {
+        return res.status(400).json({ error: 'Unsupported image type. Use PNG, JPG, WebP, or GIF.' });
+      }
+      const rawBase64 = dataBase64.replace(/^data:[^;]+;base64,/, '');
+      const buf = Buffer.from(rawBase64, 'base64');
+      if (buf.length > 5 * 1024 * 1024) {
+        return res.status(400).json({ error: 'Image must be 5 MB or smaller.' });
+      }
+      const safeFolder = String(folder).replace(/[^a-zA-Z0-9_-]/g, '') || 'assets';
+      const filename = `${safeFolder}_${caller.uid.slice(0, 10)}_${Date.now()}_${crypto.randomBytes(4).toString('hex')}.${ext}`;
+      if (!fs.existsSync(UPLOADS_DIR)) fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+      fs.writeFileSync(path.join(UPLOADS_DIR, filename), buf);
+      return res.json({ url: `/uploads/${filename}` });
     } catch (err) {
-      console.error('seed-vault error:', err);
-      return res.status(500).json({ error: 'Could not load starter vault.' });
+      console.error('POST /api/upload error:', err);
+      return res.status(500).json({ error: 'Could not save uploaded image.' });
     }
   });
 
   // --------------------------------------------------------------------------
-  // SERVER-VERIFIED ANSWER LOCK & CHECK
+  // USER PROFILE & FRIENDS ENDPOINTS
+  // --------------------------------------------------------------------------
+  app.post('/api/profile/sync', async (req, res) => {
+    try {
+      const caller = await requireAuthenticatedUser(req, res);
+      if (!caller) return;
+      const { preferredName, preferredAvatar } = req.body || {};
+      const user = ensureUserRecord(
+        caller,
+        typeof preferredName === 'string' ? preferredName : undefined,
+        typeof preferredAvatar === 'string' ? preferredAvatar : undefined,
+      );
+      return res.json({ profile: toPublicProfile(user) });
+    } catch (err) {
+      console.error('POST /api/profile/sync error:', err);
+      return res.status(500).json({ error: 'Could not load profile.' });
+    }
+  });
+
+  app.get('/api/profile', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const user = ensureUserRecord(caller);
+    return res.json({ profile: toPublicProfile(user) });
+  });
+
+  app.patch('/api/profile', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const user = ensureUserRecord(caller);
+    const { username, avatarUrl } = req.body || {};
+    if (typeof username === 'string') {
+      const clean = username.trim().slice(0, 40);
+      if (clean.length < 2) {
+        return res.status(400).json({ error: 'Username must be at least 2 characters.' });
+      }
+      user.username = clean;
+    }
+    if (typeof avatarUrl === 'string') {
+      const cleanImg = sanitizeImageUrl(avatarUrl).slice(0, 500);
+      if (cleanImg) user.avatarUrl = cleanImg;
+    }
+    user.updatedAt = Date.now();
+    store.users[caller.uid] = user;
+    saveStore();
+    return res.json({ profile: toPublicProfile(user) });
+  });
+
+  app.patch('/api/profile/settings', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const user = ensureUserRecord(caller);
+    const { settings } = req.body || {};
+    if (settings && typeof settings === 'object') {
+      user.settings = {
+        ...user.settings,
+        soundEnabled: Boolean(settings.soundEnabled),
+        vibrationEnabled: Boolean(settings.vibrationEnabled),
+        appearance: ['system', 'light', 'dark'].includes(settings.appearance)
+          ? settings.appearance
+          : user.settings.appearance,
+        colorTheme: typeof settings.colorTheme === 'string' ? settings.colorTheme : user.settings.colorTheme,
+      };
+      user.updatedAt = Date.now();
+      store.users[caller.uid] = user;
+      saveStore();
+    }
+    return res.json({ profile: toPublicProfile(user) });
+  });
+
+  app.get('/api/profile/friends', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const user = ensureUserRecord(caller);
+    const friends = (user.friends || [])
+      .map((fuid) => store.users[fuid])
+      .filter((f): f is StoredUserProfile => Boolean(f && f.isPublicProfile))
+      .map((f) => toPublicProfile(f));
+    return res.json({ friends });
+  });
+
+  app.post('/api/profile/friends', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const user = ensureUserRecord(caller);
+    const code = String(req.body?.code || '').trim().toUpperCase();
+    if (!code || code === user.friendCode) {
+      return res.status(400).json({ error: 'Enter a friend’s unique QuizMaster code.' });
+    }
+    const target = Object.values(store.users).find(
+      (u) => u.isPublicProfile && u.friendCode.toUpperCase() === code,
+    );
+    if (!target) {
+      return res.status(404).json({ error: `No player found with code "${code}".` });
+    }
+    if (user.friends.includes(target.uid)) {
+      return res.status(400).json({ error: `${target.username} is already on your friends list.` });
+    }
+    user.friends = [...user.friends, target.uid].slice(0, 50);
+    user.updatedAt = Date.now();
+    saveStore();
+    return res.json({ friend: toPublicProfile(target), friends: user.friends });
+  });
+
+  app.delete('/api/profile/friends/:friendUid', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const user = ensureUserRecord(caller);
+    const targetUid = req.params.friendUid;
+    user.friends = user.friends.filter((f) => f !== targetUid);
+    user.updatedAt = Date.now();
+    saveStore();
+    return res.json({ friends: user.friends });
+  });
+
+  // --------------------------------------------------------------------------
+  // CATEGORIES, CONFIG & PUBLIC QUESTIONS (answer keys strictly stripped)
+  // --------------------------------------------------------------------------
+  app.get('/api/categories', (_req, res) => {
+    const store = getStore();
+    const active = Object.values(store.categories)
+      .filter((c) => c.active)
+      .sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    return res.json({ categories: active });
+  });
+
+  app.get('/api/game-config', (_req, res) => {
+    const store = getStore();
+    return res.json({ config: store.gameConfig });
+  });
+
+  app.get('/api/questions/playable', (req, res) => {
+    const categoryId = String(req.query.categoryId || 'overall');
+    const count = Math.min(80, Math.max(1, Number(req.query.count) || 20));
+    const picked = pickVaultQuestions(categoryId, count, undefined, false);
+    return res.json({ questions: picked.map(stripQuestionSecret) });
+  });
+
+  app.get('/api/questions/daily', (req, res) => {
+    const count = Math.min(20, Math.max(1, Number(req.query.count) || 10));
+    const picked = pickVaultQuestions('overall', count, `daily-${getDateKey()}`, false);
+    return res.json({ questions: picked.map(stripQuestionSecret) });
+  });
+
+  app.get('/api/seed-vault', (_req, res) => {
+    return res.json({ categories: DEFAULT_CATEGORIES, questions: TRIVIA_VAULT });
+  });
+
+  // --------------------------------------------------------------------------
+  // USER STATS, DAILY ATTEMPTS & LEADERBOARD
+  // --------------------------------------------------------------------------
+  app.get('/api/daily/today', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const todayKey = getDateKey();
+    const attempt = store.dailyAttempts[`${caller.uid}_${todayKey}`] || null;
+    return res.json({ attempt });
+  });
+
+  app.get('/api/stats/daily-attempts', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const attempts = Object.values(store.dailyAttempts)
+      .filter((a) => a.uid === caller.uid)
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+      .slice(0, 30);
+    return res.json({ attempts });
+  });
+
+  app.get('/api/stats/sessions', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const sessions = Object.values(store.gameSessions)
+      .filter((s) => s.uid === caller.uid)
+      .sort((a, b) => b.completedAt - a.completedAt)
+      .slice(0, 60);
+    return res.json({ sessions });
+  });
+
+  app.get('/api/stats/categories', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const stats = store.userStats[caller.uid] || {
+      uid: caller.uid,
+      categoryPlayed: {},
+      categoryCorrect: {},
+      masteryBest: {},
+      updatedAt: Date.now(),
+    };
+    return res.json({ stats });
+  });
+
+  app.get('/api/leaderboard', (req, res) => {
+    const store = getStore();
+    const timeframe = String(req.query.timeframe || 'all');
+    const categoryId = String(req.query.categoryId || 'overall');
+    const currentUid = typeof req.query.currentUid === 'string' ? req.query.currentUid : '';
+    const friendUidsParam = typeof req.query.friendUids === 'string' ? req.query.friendUids : '';
+    const friendSet = new Set(
+      [...friendUidsParam.split(',').filter(Boolean), ...(currentUid ? [currentUid] : [])],
+    );
+
+    const todayKey = getDateKey();
+    const weekKey = getISOWeekKey();
+
+    const entries = Object.values(store.leaderboardEntries).filter((e) => {
+      if (!e.isPublic) return false;
+      if (categoryId !== 'overall' && e.categoryId !== categoryId) return false;
+      if (timeframe === 'today' && e.periodDay !== todayKey) return false;
+      if (timeframe === 'week' && e.periodWeek !== weekKey) return false;
+      if (timeframe === 'friends' && !friendSet.has(e.uid)) return false;
+      return true;
+    });
+
+    const grouped = new Map<
+      string,
+      { uid: string; username: string; avatarUrl: string; points: number; games: number; accSum: number }
+    >();
+    for (const e of entries) {
+      const prev = grouped.get(e.uid);
+      if (prev) {
+        prev.points += Number(e.points || 0);
+        prev.games += 1;
+        prev.accSum += Number(e.accuracy || 0);
+        if (e.username) prev.username = e.username;
+        if (e.avatarUrl) prev.avatarUrl = e.avatarUrl;
+      } else {
+        grouped.set(e.uid, {
+          uid: e.uid,
+          username: e.username,
+          avatarUrl: e.avatarUrl,
+          points: Number(e.points || 0),
+          games: 1,
+          accSum: Number(e.accuracy || 0),
+        });
+      }
+    }
+
+    const rows = Array.from(grouped.values())
+      .map((g) => ({
+        uid: g.uid,
+        username: g.username,
+        avatarUrl: g.avatarUrl,
+        points: g.points,
+        games: g.games,
+        avgAccuracy: g.games > 0 ? Math.round(g.accSum / g.games) : 0,
+      }))
+      .sort((a, b) => b.points - a.points);
+
+    return res.json({ rows });
+  });
+
+  // --------------------------------------------------------------------------
+  // SIGNED-IN SERVER-VERIFIED GAMEPLAY
   // --------------------------------------------------------------------------
   app.post('/api/game/answer', async (req, res) => {
     try {
-      const caller = await requireVerifiedUser(req, res);
+      const caller = await requireAuthenticatedUser(req, res);
       if (!caller) return;
       const uid = caller.uid;
 
@@ -664,78 +886,39 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid answer selection.' });
       }
 
+      const store = getStore();
       const lockId = `${uid}_${sessionId}_${questionId}`;
-      const unlockId = `${uid}_${questionId}`;
-
-      // Check if already answered in this session (prevents double-submission)
-      const existingLock = await fsGetDoc(`answerLocks/${lockId}`, caller.idToken);
+      const existingLock = store.answerLocks[lockId];
       if (!existingLock) {
-        // Check if unlock doc already exists to use update vs create
-        const existingUnlock = await fsGetDoc(`userAnswerUnlocks/${unlockId}`, caller.idToken);
-        const writes: unknown[] = [
-          {
-            update: {
-              name: docName(`answerLocks/${lockId}`),
-              fields: toFsFields({
-                uid,
-                sessionId,
-                questionId,
-                selectedIndex,
-              }),
-            },
-            currentDocument: { exists: false },
-            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-          existingUnlock
-            ? {
-                update: {
-                  name: docName(`userAnswerUnlocks/${unlockId}`),
-                  fields: toFsFields({
-                    uid,
-                    questionId,
-                    lastSessionId: sessionId,
-                  }),
-                },
-                updateMask: { fieldPaths: ['uid', 'questionId', 'lastSessionId'] },
-                updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
-              }
-            : {
-                update: {
-                  name: docName(`userAnswerUnlocks/${unlockId}`),
-                  fields: toFsFields({
-                    uid,
-                    questionId,
-                    lastSessionId: sessionId,
-                  }),
-                },
-                currentDocument: { exists: false },
-                updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
-              },
-        ];
-
-        await fsCommit(writes, caller.idToken);
+        store.answerLocks[lockId] = {
+          uid,
+          sessionId,
+          questionId,
+          selectedIndex,
+          createdAt: Date.now(),
+        };
+        saveStore();
       }
 
-      // Now read question + isolated answer key
-      const docs = await fsBatchGet([`questions/${questionId}`, `questionKeys/${questionId}`], caller.idToken);
-      const qDoc = docs.get(`questions/${questionId}`);
-      const keyDoc = docs.get(`questionKeys/${questionId}`);
+      const qDoc = store.questions[questionId];
+      const keyDoc = store.questionKeys[questionId];
       if (!qDoc || !keyDoc) {
         return res.status(404).json({ error: 'Question answer key not found.' });
       }
 
-      const finalChoice = existingLock ? Number(existingLock.selectedIndex) : selectedIndex;
-      const correctIndex = Number(keyDoc.correctIndex);
-      const explanation = String(keyDoc.explanation || '');
+      const finalChoice = existingLock ? existingLock.selectedIndex : selectedIndex;
+      const correctIndex = keyDoc.correctIndex;
+      const explanation = keyDoc.explanation || '';
       const basePoints = Math.min(500, Math.max(10, Number(qDoc.points || 100)));
       const isCorrect = finalChoice === correctIndex;
 
       let pointsAwarded = 0;
       if (isCorrect) {
         const clampedMs = typeof elapsedMs === 'number' ? Math.max(0, Math.min(60000, elapsedMs)) : 10000;
-        const speedBonus = mode === 'blitz' || mode === 'classic' || mode === 'daily'
-          ? Math.max(0, Math.round(((15000 - Math.min(15000, clampedMs)) / 15000) * 50))
-          : 0;
+        const speedBonus =
+          mode === 'blitz' || mode === 'classic' || mode === 'daily'
+            ? Math.max(0, Math.round(((15000 - Math.min(15000, clampedMs)) / 15000) * 50))
+            : 0;
         pointsAwarded = basePoints + speedBonus;
       }
 
@@ -753,12 +936,9 @@ async function startServer() {
     }
   });
 
-  // --------------------------------------------------------------------------
-  // SERVER-VERIFIED GAME FINISH (commits session, stats, streaks, badges, leaderboard)
-  // --------------------------------------------------------------------------
   app.post('/api/game/finish', async (req, res) => {
     try {
-      const caller = await requireVerifiedUser(req, res);
+      const caller = await requireAuthenticatedUser(req, res);
       if (!caller) return;
       const uid = caller.uid;
 
@@ -770,53 +950,39 @@ async function startServer() {
       if (!Array.isArray(questionIds) || questionIds.length === 0 || questionIds.length > 200) {
         return res.status(400).json({ error: 'No answered questions provided.' });
       }
-
       const cleanQuestionIds = Array.from(new Set(questionIds.filter((id: unknown): id is string => isValidId(id))));
       if (cleanQuestionIds.length === 0) {
         return res.status(400).json({ error: 'Invalid question identifiers.' });
       }
 
+      const store = getStore();
       const todayKey = getDateKey();
 
-      // Batch fetch all answerLocks, questions, questionKeys, user profile, userStats, and dailyAttempt
-      const fetchPaths = [
-        `users/${uid}`,
-        `userStats/${uid}`,
-        ...(mode === 'daily' ? [`dailyAttempts/${uid}_${todayKey}`] : []),
-        ...cleanQuestionIds.map((qid) => `answerLocks/${uid}_${sessionId}_${qid}`),
-        ...cleanQuestionIds.map((qid) => `questions/${qid}`),
-        ...cleanQuestionIds.map((qid) => `questionKeys/${qid}`),
-      ];
-      const docs = await fsBatchGet(fetchPaths, caller.idToken);
-      if (mode === 'daily' && docs.has(`dailyAttempts/${uid}_${todayKey}`)) {
+      if (mode === 'daily' && store.dailyAttempts[`${uid}_${todayKey}`]) {
         return res.status(409).json({
           error: "You have already completed Today's Challenge! Come back tomorrow for a new set.",
         });
       }
 
-      const userDoc = docs.get(`users/${uid}`);
-      const statsDoc = docs.get(`userStats/${uid}`);
+      const userDoc = ensureUserRecord(caller);
+      const statsDoc = store.userStats[uid];
 
       let correctCount = 0;
       let incorrectCount = 0;
       let baseScore = 0;
-      const catPlayed: Record<string, number> = { ...((statsDoc?.categoryPlayed as Record<string, number>) || {}) };
-      const catCorrect: Record<string, number> = { ...((statsDoc?.categoryCorrect as Record<string, number>) || {}) };
-      const masteryBest: Record<string, number> = { ...((statsDoc?.masteryBest as Record<string, number>) || {}) };
 
       for (const qid of cleanQuestionIds) {
-        const lock = docs.get(`answerLocks/${uid}_${sessionId}_${qid}`);
-        const q = docs.get(`questions/${qid}`);
-        const key = docs.get(`questionKeys/${qid}`);
+        const lock = store.answerLocks[`${uid}_${sessionId}_${qid}`];
+        const q = store.questions[qid];
+        const key = store.questionKeys[qid];
         if (!lock || !q || !key) continue;
 
         const qCat = String(q.categoryId || categoryId || 'overall');
-        catPlayed[qCat] = (Number(catPlayed[qCat]) || 0) + 1;
-
-        if (Number(lock.selectedIndex) === Number(key.correctIndex)) {
+        statsDoc.categoryPlayed[qCat] = (statsDoc.categoryPlayed[qCat] || 0) + 1;
+        if (lock.selectedIndex === key.correctIndex) {
           correctCount += 1;
           baseScore += Math.min(500, Math.max(10, Number(q.points || 100)));
-          catCorrect[qCat] = (Number(catCorrect[qCat]) || 0) + 1;
+          statsDoc.categoryCorrect[qCat] = (statsDoc.categoryCorrect[qCat] || 0) + 1;
         } else {
           incorrectCount += 1;
         }
@@ -830,43 +996,38 @@ async function startServer() {
       const xpEarned = Math.min(5000, Math.round(finalScore * 0.2 + correctCount * 15 + (accuracy >= 80 ? 50 : 20)));
 
       if (mode === 'mastery' && typeof categoryId === 'string' && categoryId) {
-        masteryBest[categoryId] = Math.max(Number(masteryBest[categoryId]) || 0, finalScore);
+        statsDoc.masteryBest[categoryId] = Math.max(statsDoc.masteryBest[categoryId] || 0, finalScore);
       }
+      statsDoc.updatedAt = Date.now();
 
-      // Compute streak & streak freeze logic
       const weekKey = getISOWeekKey();
-      const prevDate = String(userDoc?.lastPlayedDate || '');
-      let currentStreak = Number(userDoc?.currentStreak || 0);
-      let bestStreak = Number(userDoc?.bestStreak || 0);
-      let streakFreezes = Number(userDoc?.streakFreezes ?? 1);
+      const prevDate = userDoc.lastPlayedDate || '';
+      let currentStreak = userDoc.currentStreak || 0;
+      let bestStreak = userDoc.bestStreak || 0;
+      let streakFreezes = userDoc.streakFreezes ?? 1;
 
       if (!prevDate) {
         currentStreak = 1;
       } else {
         const diff = daysBetween(prevDate, todayKey);
-        if (diff === 0) {
-          currentStreak = Math.max(1, currentStreak);
-        } else if (diff === 1) {
-          currentStreak += 1;
-        } else if (diff === 2 && streakFreezes > 0) {
+        if (diff === 0) currentStreak = Math.max(1, currentStreak);
+        else if (diff === 1) currentStreak += 1;
+        else if (diff === 2 && streakFreezes > 0) {
           streakFreezes -= 1;
           currentStreak += 1;
-        } else if (diff > 1) {
-          currentStreak = 1;
-        }
+        } else if (diff > 1) currentStreak = 1;
       }
       bestStreak = Math.max(bestStreak, currentStreak);
       if (currentStreak > 0 && currentStreak % 7 === 0 && prevDate !== todayKey && streakFreezes < 5) {
         streakFreezes += 1;
       }
 
-      const newTotalPoints = Number(userDoc?.totalPoints || 0) + finalScore;
-      const newXp = Number(userDoc?.xp || 0) + xpEarned;
+      const newTotalPoints = userDoc.totalPoints + finalScore;
+      const newXp = userDoc.xp + xpEarned;
       const newLevel = levelFromXp(newXp);
-      const newGamesPlayed = Number(userDoc?.gamesPlayed || 0) + 1;
-      const newQuestionsAnswered = Number(userDoc?.questionsAnswered || 0) + totalQuestions;
-      const newCorrectAnswers = Number(userDoc?.correctAnswers || 0) + correctCount;
-      const prevBadges = Array.isArray(userDoc?.unlockedBadges) ? (userDoc?.unlockedBadges as string[]) : [];
+      const leveledUp = newLevel > userDoc.level;
+      const newGamesPlayed = userDoc.gamesPlayed + 1;
+      const prevBadges = userDoc.unlockedBadges || [];
       const unlockedBadges = evaluateBadges({
         existingBadges: prevBadges,
         mode,
@@ -882,120 +1043,65 @@ async function startServer() {
 
       const safeCatId = typeof categoryId === 'string' && categoryId.trim() ? categoryId.trim().slice(0, 60) : 'overall';
       const safeCatName = typeof categoryName === 'string' && categoryName.trim() ? categoryName.trim().slice(0, 80) : 'Overall Mix';
+      const now = Date.now();
 
-      const writes: unknown[] = [
-        // 1. GameSession record
-        {
-          update: {
-            name: docName(`gameSessions/${sessionId}`),
-            fields: toFsFields({
-              uid,
-              mode,
-              categoryId: safeCatId,
-              categoryName: safeCatName,
-              score: finalScore,
-              correctCount,
-              incorrectCount,
-              totalQuestions,
-              accuracy,
-              durationSec: clampedDuration,
-              xpEarned,
-            }),
-          },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-        // 2. LeaderboardEntry record
-        {
-          update: {
-            name: docName(`leaderboardEntries/${sessionId}`),
-            fields: toFsFields({
-              uid,
-              username: String(userDoc?.username || 'Player'),
-              avatarUrl: String(userDoc?.avatarUrl || ''),
-              categoryId: safeCatId,
-              mode,
-              points: finalScore,
-              accuracy,
-              periodDay: todayKey,
-              periodWeek: weekKey,
-              isPublic: true,
-            }),
-          },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-        // 3. UserStats document
-        {
-          update: {
-            name: docName(`userStats/${uid}`),
-            fields: toFsFields({
-              uid,
-              categoryPlayed: catPlayed,
-              categoryCorrect: catCorrect,
-              masteryBest,
-            }),
-          },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ];
+      store.gameSessions[sessionId] = {
+        id: sessionId,
+        uid,
+        mode,
+        categoryId: safeCatId,
+        categoryName: safeCatName,
+        score: finalScore,
+        correctCount,
+        incorrectCount,
+        totalQuestions,
+        accuracy,
+        durationSec: clampedDuration,
+        xpEarned,
+        completedAt: now,
+      };
 
-      if (userDoc) {
-        // 4. UserProfile progression update
-        writes.push({
-          update: {
-            name: docName(`users/${uid}`),
-            fields: toFsFields({
-              level: newLevel,
-              xp: newXp,
-              totalPoints: newTotalPoints,
-              gamesPlayed: newGamesPlayed,
-              questionsAnswered: newQuestionsAnswered,
-              correctAnswers: newCorrectAnswers,
-              currentStreak,
-              bestStreak,
-              streakFreezes,
-              lastPlayedDate: todayKey,
-              unlockedBadges,
-            }),
-          },
-          updateMask: {
-            fieldPaths: [
-              'level',
-              'xp',
-              'totalPoints',
-              'gamesPlayed',
-              'questionsAnswered',
-              'correctAnswers',
-              'currentStreak',
-              'bestStreak',
-              'streakFreezes',
-              'lastPlayedDate',
-              'unlockedBadges',
-            ],
-          },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        });
-      }
+      store.leaderboardEntries[sessionId] = {
+        id: sessionId,
+        uid,
+        username: userDoc.username,
+        avatarUrl: userDoc.avatarUrl,
+        categoryId: safeCatId,
+        mode,
+        points: finalScore,
+        accuracy,
+        periodDay: todayKey,
+        periodWeek: weekKey,
+        isPublic: userDoc.isPublicProfile,
+        createdAt: now,
+      };
+
+      userDoc.level = newLevel;
+      userDoc.xp = newXp;
+      userDoc.totalPoints = newTotalPoints;
+      userDoc.gamesPlayed = newGamesPlayed;
+      userDoc.questionsAnswered += totalQuestions;
+      userDoc.correctAnswers += correctCount;
+      userDoc.currentStreak = currentStreak;
+      userDoc.bestStreak = bestStreak;
+      userDoc.streakFreezes = streakFreezes;
+      userDoc.lastPlayedDate = todayKey;
+      userDoc.unlockedBadges = unlockedBadges;
+      userDoc.updatedAt = now;
 
       if (mode === 'daily') {
-        writes.push({
-          update: {
-            name: docName(`dailyAttempts/${uid}_${todayKey}`),
-            fields: toFsFields({
-              uid,
-              dateKey: todayKey,
-              score: finalScore,
-              correctCount,
-              totalQuestions: Math.min(20, totalQuestions),
-            }),
-          },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' }],
-        });
+        store.dailyAttempts[`${uid}_${todayKey}`] = {
+          id: `${uid}_${todayKey}`,
+          uid,
+          dateKey: todayKey,
+          score: finalScore,
+          correctCount,
+          totalQuestions: Math.min(20, totalQuestions),
+          completedAt: now,
+        };
       }
 
-      await fsCommit(writes, caller.idToken);
+      saveStore();
 
       return res.json({
         sessionId,
@@ -1007,10 +1113,10 @@ async function startServer() {
         durationSec: clampedDuration,
         xpEarned,
         newLevel,
-        leveledUp: newLevel > Number(userDoc?.level || 1),
+        leveledUp,
         currentStreak,
         newlyUnlockedBadges,
-        masteryBest: mode === 'mastery' ? masteryBest[safeCatId] : undefined,
+        masteryBest: mode === 'mastery' ? statsDoc.masteryBest[safeCatId] : undefined,
       });
     } catch (err) {
       console.error('POST /api/game/finish error:', err);
@@ -1018,12 +1124,9 @@ async function startServer() {
     }
   });
 
-  // --------------------------------------------------------------------------
-  // MULTIPLAYER MATCH RESULT SAVE (verified via HMAC match token)
-  // --------------------------------------------------------------------------
   app.post('/api/game/friends-save', async (req, res) => {
     try {
-      const caller = await requireVerifiedUser(req, res);
+      const caller = await requireAuthenticatedUser(req, res);
       if (!caller) return;
       const uid = caller.uid;
 
@@ -1043,8 +1146,8 @@ async function startServer() {
         return res.status(403).json({ error: 'Invalid multiplayer match verification token.' });
       }
 
-      const userDoc = await fsGetDoc(`users/${uid}`, caller.idToken);
-
+      const store = getStore();
+      const userDoc = ensureUserRecord(caller);
       const sessionId = `friends_${roomCode}_${uid.slice(0, 8)}_${Date.now().toString(36)}`;
       const safeTotal = Math.max(1, Number(totalQuestions || 1));
       const safeCorrect = Math.min(safeTotal, Math.max(0, Number(correctCount || 0)));
@@ -1054,10 +1157,11 @@ async function startServer() {
       const xpEarned = Math.min(5000, Math.round(safeScore * 0.25 + safeCorrect * 20 + 40));
       const todayKey = getDateKey();
       const weekKey = getISOWeekKey();
+      const now = Date.now();
 
-      const prevDate = String(userDoc?.lastPlayedDate || '');
-      let currentStreak = Number(userDoc?.currentStreak || 0);
-      let streakFreezes = Number(userDoc?.streakFreezes ?? 1);
+      const prevDate = userDoc.lastPlayedDate || '';
+      let currentStreak = userDoc.currentStreak || 0;
+      let streakFreezes = userDoc.streakFreezes ?? 1;
       if (!prevDate) currentStreak = 1;
       else {
         const diff = daysBetween(prevDate, todayKey);
@@ -1067,14 +1171,13 @@ async function startServer() {
           currentStreak += 1;
         } else if (diff > 1) currentStreak = 1;
       }
-      const bestStreak = Math.max(Number(userDoc?.bestStreak || 0), currentStreak);
-      const newTotalPoints = Number(userDoc?.totalPoints || 0) + safeScore;
-      const newXp = Number(userDoc?.xp || 0) + xpEarned;
+
+      const newTotalPoints = userDoc.totalPoints + safeScore;
+      const newXp = userDoc.xp + xpEarned;
       const newLevel = levelFromXp(newXp);
-      const newGamesPlayed = Number(userDoc?.gamesPlayed || 0) + 1;
-      const prevBadges = Array.isArray(userDoc?.unlockedBadges) ? (userDoc?.unlockedBadges as string[]) : [];
+      const newGamesPlayed = userDoc.gamesPlayed + 1;
       const unlockedBadges = evaluateBadges({
-        existingBadges: prevBadges,
+        existingBadges: userDoc.unlockedBadges,
         mode: 'friends',
         score: safeScore,
         accuracy,
@@ -1085,79 +1188,51 @@ async function startServer() {
         currentStreak,
       });
 
-      const writes: unknown[] = [
-        {
-          update: {
-            name: docName(`gameSessions/${sessionId}`),
-            fields: toFsFields({
-              uid,
-              mode: 'friends',
-              categoryId: String(categoryId || 'overall').slice(0, 60),
-              categoryName: String(categoryName || 'Play with Friends').slice(0, 80),
-              score: safeScore,
-              correctCount: safeCorrect,
-              incorrectCount: safeIncorrect,
-              totalQuestions: safeTotal,
-              accuracy,
-              durationSec: Math.max(5, Math.min(7200, Math.round(Number(durationSec || 10)))),
-              xpEarned,
-            }),
-          },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-        {
-          update: {
-            name: docName(`leaderboardEntries/${sessionId}`),
-            fields: toFsFields({
-              uid,
-              username: String(userDoc?.username || 'Player'),
-              avatarUrl: String(userDoc?.avatarUrl || ''),
-              categoryId: String(categoryId || 'overall').slice(0, 60),
-              mode: 'friends',
-              points: safeScore,
-              accuracy,
-              periodDay: todayKey,
-              periodWeek: weekKey,
-              isPublic: true,
-            }),
-          },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ];
+      store.gameSessions[sessionId] = {
+        id: sessionId,
+        uid,
+        mode: 'friends',
+        categoryId: String(categoryId || 'overall').slice(0, 60),
+        categoryName: String(categoryName || 'Play with Friends').slice(0, 80),
+        score: safeScore,
+        correctCount: safeCorrect,
+        incorrectCount: safeIncorrect,
+        totalQuestions: safeTotal,
+        accuracy,
+        durationSec: Math.max(5, Math.min(7200, Math.round(Number(durationSec || 10)))),
+        xpEarned,
+        completedAt: now,
+      };
 
-      if (userDoc) {
-        writes.push({
-          update: {
-            name: docName(`users/${uid}`),
-            fields: toFsFields({
-              level: newLevel,
-              xp: newXp,
-              totalPoints: newTotalPoints,
-              gamesPlayed: newGamesPlayed,
-              questionsAnswered: Number(userDoc.questionsAnswered || 0) + safeTotal,
-              correctAnswers: Number(userDoc.correctAnswers || 0) + safeCorrect,
-              currentStreak,
-              bestStreak,
-              streakFreezes,
-              lastPlayedDate: todayKey,
-              unlockedBadges,
-            }),
-          },
-          updateMask: {
-            fieldPaths: [
-              'level', 'xp', 'totalPoints', 'gamesPlayed', 'questionsAnswered',
-              'correctAnswers', 'currentStreak', 'bestStreak', 'streakFreezes',
-              'lastPlayedDate', 'unlockedBadges',
-            ],
-          },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        });
-      }
+      store.leaderboardEntries[sessionId] = {
+        id: sessionId,
+        uid,
+        username: userDoc.username,
+        avatarUrl: userDoc.avatarUrl,
+        categoryId: String(categoryId || 'overall').slice(0, 60),
+        mode: 'friends',
+        points: safeScore,
+        accuracy,
+        periodDay: todayKey,
+        periodWeek: weekKey,
+        isPublic: userDoc.isPublicProfile,
+        createdAt: now,
+      };
 
-      await fsCommit(writes, caller.idToken);
+      userDoc.level = newLevel;
+      userDoc.xp = newXp;
+      userDoc.totalPoints = newTotalPoints;
+      userDoc.gamesPlayed = newGamesPlayed;
+      userDoc.questionsAnswered += safeTotal;
+      userDoc.correctAnswers += safeCorrect;
+      userDoc.currentStreak = currentStreak;
+      userDoc.bestStreak = Math.max(userDoc.bestStreak, currentStreak);
+      userDoc.streakFreezes = streakFreezes;
+      userDoc.lastPlayedDate = todayKey;
+      userDoc.unlockedBadges = unlockedBadges;
+      userDoc.updatedAt = now;
 
+      saveStore();
       return res.json({ saved: true, xpEarned, newLevel });
     } catch (err) {
       console.error('POST /api/game/friends-save error:', err);
@@ -1166,15 +1241,307 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // CUSTOM QUIZ SERVER-AUTHORITATIVE SCORING & SUBMISSION
+  // CUSTOM QUIZZES CRUD & GRADING (local store)
   // --------------------------------------------------------------------------
+  app.get('/api/custom-quizzes/mine', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const user = ensureUserRecord(caller);
+    if (provisionStarterCustomQuizzesForUser(store, caller.uid, user.username) > 0) {
+      saveStore();
+    }
+    const list = Object.values(store.customQuizzes)
+      .filter((q) => q.creatorId === caller.uid)
+      .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt));
+    return res.json({ quizzes: list });
+  });
+
+  app.get('/api/custom-quizzes/public', (req, res) => {
+    const store = getStore();
+    const max = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
+    const list = Object.values(store.customQuizzes)
+      .filter((q) => q.status === 'published' && q.visibility === 'public' && q.creatorId === 'system')
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))
+      .slice(0, max);
+    if (list.length > 0) {
+      return res.json({ quizzes: list });
+    }
+    const fallback = Object.values(store.customQuizzes)
+      .filter((q) => q.status === 'published' && q.visibility === 'public')
+      .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))
+      .slice(0, max);
+    return res.json({ quizzes: fallback });
+  });
+
+  app.get('/api/custom-quizzes/play/:codeOrId', async (req, res) => {
+    const store = getStore();
+    const clean = String(req.params.codeOrId || '').trim();
+    if (!clean) return res.status(404).json({ error: 'Quiz not found.' });
+    const upper = clean.toUpperCase();
+
+    let callerUid: string | null = null;
+    try {
+      const c = await verifyBearerCaller(req);
+      callerUid = c?.uid || null;
+    } catch {
+      callerUid = null;
+    }
+
+    const quiz =
+      store.customQuizzes[clean] ||
+      Object.values(store.customQuizzes).find(
+        (q) => q.shareCode.toUpperCase() === upper || q.id === clean,
+      );
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (quiz.status !== 'published' && quiz.creatorId !== callerUid) {
+      return res.status(404).json({ error: 'Quiz not found.' });
+    }
+
+    const questions = Object.values(store.customQuizQuestions[quiz.id] || {}).sort(
+      (a, b) => a.order - b.order,
+    );
+    return res.json({ quiz, questions });
+  });
+
+  app.get('/api/custom-quizzes/:quizId/edit', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const quiz = store.customQuizzes[req.params.quizId];
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (quiz.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    const qMap = store.customQuizQuestions[quiz.id] || {};
+    const kMap = store.customQuizKeys[quiz.id] || {};
+    const questions = Object.values(qMap)
+      .map((q) => ({
+        ...q,
+        correctIndices: kMap[q.questionId]?.correctIndices || [0],
+        explanation: kMap[q.questionId]?.explanation || '',
+      }))
+      .sort((a, b) => a.order - b.order);
+    return res.json({ quiz, questions });
+  });
+
+  app.post('/api/custom-quizzes', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const input = req.body || {};
+    const existing = input.quizId ? store.customQuizzes[String(input.quizId)] : undefined;
+    if (existing && existing.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+
+    const now = Date.now();
+    const quizId = existing
+      ? existing.id
+      : `quiz_${caller.uid.slice(0, 8)}_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const shareCode = String(input.shareCode || existing?.shareCode || `QM-${crypto.randomBytes(3).toString('hex').toUpperCase()}`)
+      .toUpperCase()
+      .replace(/[^A-Z0-9-]/g, '');
+
+    const rawQuestions = Array.isArray(input.questions) ? input.questions : [];
+    const ownerId = existing?.creatorId || caller.uid;
+
+    const qRecord: Record<string, StoredCustomQuizQuestion> = {};
+    const kRecord: Record<string, StoredCustomQuizKey> = {};
+    let totalPoints = 0;
+
+    rawQuestions.forEach((rawQ: Record<string, unknown>, idx: number) => {
+      const qId = String(rawQ.questionId || rawQ.id || `q_${now.toString(36)}_${idx}`).replace(/[^a-zA-Z0-9_-]/g, '_');
+      const type = ['multiple_choice', 'true_false', 'multiple_select', 'image_based'].includes(String(rawQ.type))
+        ? (rawQ.type as StoredCustomQuizQuestion['type'])
+        : 'multiple_choice';
+      const optsRaw = Array.isArray(rawQ.options) ? rawQ.options.map((o) => String(o).trim()).slice(0, 8) : ['', ''];
+      const options = type === 'true_false' ? ['True', 'False'] : optsRaw.length >= 2 ? optsRaw : ['', ''];
+      const rawCorrect = Array.isArray(rawQ.correctIndices) ? rawQ.correctIndices : [0];
+      const correctIndices = Array.from(
+        new Set(rawCorrect.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n >= 0 && n < options.length)),
+      ).sort((a, b) => a - b);
+      const points = Math.min(1000, Math.max(1, Math.round(Number(rawQ.points) || 10)));
+      totalPoints += points;
+
+      qRecord[qId] = {
+        id: qId,
+        questionId: qId,
+        quizId,
+        creatorId: ownerId,
+        order: idx,
+        type,
+        text: String(rawQ.text || '').trim(),
+        options,
+        points,
+        difficulty: ['easy', 'medium', 'hard'].includes(String(rawQ.difficulty))
+          ? (rawQ.difficulty as 'easy' | 'medium' | 'hard')
+          : 'medium',
+        imageUrl: sanitizeImageUrl(String(rawQ.imageUrl || '')).slice(0, 800),
+        updatedAt: now,
+      };
+      kRecord[qId] = {
+        questionId: qId,
+        quizId,
+        creatorId: ownerId,
+        correctIndices: correctIndices.length > 0 ? correctIndices : [0],
+        explanation: String(rawQ.explanation || '').trim().slice(0, 1000),
+        updatedAt: now,
+      };
+    });
+
+    const rawSettings = (input.settings && typeof input.settings === 'object' ? input.settings : {}) as Record<string, unknown>;
+    const savedQuiz: StoredCustomQuiz = {
+      id: quizId,
+      creatorId: ownerId,
+      creatorName: String(input.creatorName || existing?.creatorName || 'Creator').trim().slice(0, 50) || 'Creator',
+      title: String(input.title || 'Untitled Quiz').trim().slice(0, 120),
+      description: String(input.description || '').trim().slice(0, 1000),
+      coverImageUrl: sanitizeImageUrl(String(input.coverImageUrl || '')).slice(0, 800),
+      categoryId: String(input.categoryId || 'general-knowledge'),
+      categoryName: String(input.categoryName || 'General Knowledge').slice(0, 60),
+      difficulty: ['easy', 'medium', 'hard'].includes(String(input.difficulty))
+        ? (input.difficulty as 'easy' | 'medium' | 'hard')
+        : 'medium',
+      status: input.status === 'published' ? 'published' : 'draft',
+      visibility: input.visibility === 'private' ? 'private' : 'public',
+      shareCode,
+      passingPercentage: Math.min(100, Math.max(0, Math.round(Number(input.passingPercentage) || 60))),
+      maxAttempts: Math.min(100, Math.max(0, Math.round(Number(input.maxAttempts) || 0))),
+      questionCount: Object.keys(qRecord).length,
+      totalPoints,
+      settings: {
+        shuffleQuestions: Boolean(rawSettings.shuffleQuestions),
+        shuffleOptions: Boolean(rawSettings.shuffleOptions),
+        timerEnabled: Boolean(rawSettings.timerEnabled ?? true),
+        timerMode: rawSettings.timerMode === 'per_question' ? 'per_question' : 'total_quiz',
+        timeLimitSeconds: Math.min(14400, Math.max(5, Math.round(Number(rawSettings.timeLimitSeconds) || 300))),
+        allowRetakes: Boolean(rawSettings.allowRetakes ?? true),
+        showCorrectAnswers: Boolean(rawSettings.showCorrectAnswers ?? true),
+        showExplanations: Boolean(rawSettings.showExplanations ?? true),
+        enableLeaderboard: Boolean(rawSettings.enableLeaderboard ?? true),
+      },
+      attemptCount: existing?.attemptCount || 0,
+      scorePctSum: existing?.scorePctSum || 0,
+      avgScorePct: existing?.avgScorePct || 0,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    };
+
+    store.customQuizzes[quizId] = savedQuiz;
+    store.customQuizQuestions[quizId] = qRecord;
+    store.customQuizKeys[quizId] = kRecord;
+    saveStore();
+
+    return res.json({ quizId, shareCode });
+  });
+
+  app.patch('/api/custom-quizzes/:quizId/status', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const quiz = store.customQuizzes[req.params.quizId];
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (quiz.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    quiz.status = req.body?.status === 'published' ? 'published' : 'draft';
+    quiz.updatedAt = Date.now();
+    saveStore();
+    return res.json({ status: quiz.status });
+  });
+
+  app.patch('/api/custom-quizzes/:quizId/visibility', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const quiz = store.customQuizzes[req.params.quizId];
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (quiz.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    quiz.visibility = req.body?.visibility === 'private' ? 'private' : 'public';
+    quiz.updatedAt = Date.now();
+    saveStore();
+    return res.json({ visibility: quiz.visibility });
+  });
+
+  app.post('/api/custom-quizzes/:quizId/duplicate', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const src = store.customQuizzes[req.params.quizId];
+    if (!src) return res.status(404).json({ error: 'Quiz not found.' });
+    if (src.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    const now = Date.now();
+    const newId = `quiz_${caller.uid.slice(0, 8)}_${now.toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const shareCode = `QM-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    store.customQuizzes[newId] = {
+      ...src,
+      id: newId,
+      creatorId: caller.uid,
+      creatorName: String(req.body?.creatorName || src.creatorName).slice(0, 50),
+      title: `${src.title} (Copy)`.slice(0, 120),
+      status: 'draft',
+      shareCode,
+      attemptCount: 0,
+      scorePctSum: 0,
+      avgScorePct: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    const srcQs = Object.values(store.customQuizQuestions[src.id] || {});
+    const srcKeys = store.customQuizKeys[src.id] || {};
+    const newQs: Record<string, StoredCustomQuizQuestion> = {};
+    const newKeys: Record<string, StoredCustomQuizKey> = {};
+
+    srcQs.forEach((q, idx) => {
+      const qId = `q_${now.toString(36)}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+      newQs[qId] = { ...q, id: qId, questionId: qId, quizId: newId, creatorId: caller.uid, updatedAt: now };
+      const k = srcKeys[q.questionId];
+      newKeys[qId] = {
+        questionId: qId,
+        quizId: newId,
+        creatorId: caller.uid,
+        correctIndices: k ? [...k.correctIndices] : [0],
+        explanation: k ? k.explanation : '',
+        updatedAt: now,
+      };
+    });
+
+    store.customQuizQuestions[newId] = newQs;
+    store.customQuizKeys[newId] = newKeys;
+    saveStore();
+    return res.json({ quizId: newId, shareCode });
+  });
+
+  app.delete('/api/custom-quizzes/:quizId', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const quiz = store.customQuizzes[req.params.quizId];
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (quiz.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    delete store.customQuizzes[quiz.id];
+    delete store.customQuizQuestions[quiz.id];
+    delete store.customQuizKeys[quiz.id];
+    saveStore();
+    return res.json({ deleted: true });
+  });
+
   app.post('/api/custom-quizzes/submit', async (req, res) => {
     try {
-      const caller = await requireVerifiedUser(req, res);
+      const caller = await requireAuthenticatedUser(req, res);
       if (!caller) return;
       const uid = caller.uid;
 
-      const { quizId, answers, durationSec, participantName: bodyParticipantName, participantAvatar: bodyParticipantAvatar } = req.body || {};
+      const { quizId, answers, durationSec, participantName: bodyName, participantAvatar: bodyAvatar } = req.body || {};
       if (!isValidId(quizId)) {
         return res.status(400).json({ error: 'Invalid quiz identifier.' });
       }
@@ -1182,39 +1549,21 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid answers payload.' });
       }
 
-      // 1. Load quiz metadata and ensure it is published
-      const quizDoc = await fsGetDoc(`customQuizzes/${quizId}`, caller.idToken);
-      if (!quizDoc) {
-        return res.status(404).json({ error: 'Quiz not found.' });
-      }
+      const store = getStore();
+      const quizDoc = store.customQuizzes[quizId];
+      if (!quizDoc) return res.status(404).json({ error: 'Quiz not found.' });
       if (quizDoc.status !== 'published') {
         return res.status(403).json({ error: 'This quiz is not published yet.' });
       }
 
-      const settings = (quizDoc.settings && typeof quizDoc.settings === 'object'
-        ? (quizDoc.settings as Record<string, unknown>)
-        : {}) as Record<string, unknown>;
-      const allowRetakes = settings.allowRetakes !== false;
+      const allowRetakes = quizDoc.settings.allowRetakes !== false;
       const maxAttemptsRaw = Number(quizDoc.maxAttempts || 0);
       const effectiveMaxAttempts = !allowRetakes ? 1 : maxAttemptsRaw > 0 ? maxAttemptsRaw : 0;
 
-      // 2. Enforce attempt limit server-side (single-field uid filter avoids composite index & satisfies rules)
       if (effectiveMaxAttempts > 0) {
-        const userAttempts = await fsRunQuery(
-          {
-            from: [{ collectionId: 'customQuizAttempts' }],
-            where: {
-              fieldFilter: {
-                field: { fieldPath: 'uid' },
-                op: 'EQUAL',
-                value: { stringValue: uid },
-              },
-            },
-            limit: 300,
-          },
-          caller.idToken,
+        const previousForQuiz = Object.values(store.customQuizAttempts).filter(
+          (a) => a.uid === uid && a.quizId === quizId,
         );
-        const previousForQuiz = userAttempts.filter((row) => String(row.data.quizId || '') === quizId);
         if (previousForQuiz.length >= effectiveMaxAttempts) {
           return res.status(403).json({
             error: `You have reached the maximum allowed attempts (${effectiveMaxAttempts}) for this quiz.`,
@@ -1222,84 +1571,29 @@ async function startServer() {
         }
       }
 
-      // 3. Fetch public questions for the quiz
-      const questionRows = await fsListCollection(`customQuizzes/${quizId}/questions`, caller.idToken);
+      const questionRows = Object.values(store.customQuizQuestions[quizId] || {}).sort(
+        (a, b) => a.order - b.order,
+      );
       if (questionRows.length === 0) {
         return res.status(400).json({ error: 'This quiz has no questions yet.' });
       }
-      questionRows.sort((a, b) => Number(a.data.order || 0) - Number(b.data.order || 0));
 
-      // 4. Atomically write immutable submission proof + unlock receipt
-      const suffix = `${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
-      const submissionId = `${uid.slice(0, 16)}_${quizId.slice(0, 24)}_${suffix}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const unlockId = `${uid}_${quizId}`;
-      const existingUnlock = await fsGetDoc(`customQuizUnlocks/${unlockId}`, caller.idToken);
-
-      await fsCommit(
-        [
-          {
-            update: {
-              name: docName(`customQuizSubmissions/${submissionId}`),
-              fields: toFsFields({
-                uid,
-                quizId,
-                questionCount: Math.min(500, questionRows.length),
-              }),
-            },
-            currentDocument: { exists: false },
-            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-          existingUnlock
-            ? {
-                update: {
-                  name: docName(`customQuizUnlocks/${unlockId}`),
-                  fields: toFsFields({
-                    uid,
-                    quizId,
-                    lastSubmissionId: submissionId,
-                  }),
-                },
-                updateMask: { fieldPaths: ['uid', 'quizId', 'lastSubmissionId'] },
-                updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
-              }
-            : {
-                update: {
-                  name: docName(`customQuizUnlocks/${unlockId}`),
-                  fields: toFsFields({
-                    uid,
-                    quizId,
-                    lastSubmissionId: submissionId,
-                  }),
-                },
-                currentDocument: { exists: false },
-                updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
-              },
-        ],
-        caller.idToken,
-      );
-
-      // 5. Read isolated answer keys
-      const keyPaths = questionRows.map((q) => `customQuizzes/${quizId}/answerKeys/${q.id}`);
-      const keyMap = await fsBatchGet(keyPaths, caller.idToken);
-
-      // 6. Score every question strictly server-side
+      const keyMap = store.customQuizKeys[quizId] || {};
       const answersObj = answers as Record<string, unknown>;
-      const showCorrectAnswers = settings.showCorrectAnswers !== false;
-      const showExplanations = settings.showExplanations !== false;
-      const enableLeaderboard = settings.enableLeaderboard !== false;
+      const showCorrectAnswers = quizDoc.settings.showCorrectAnswers !== false;
+      const showExplanations = quizDoc.settings.showExplanations !== false;
+      const enableLeaderboard = quizDoc.settings.enableLeaderboard !== false;
 
       let score = 0;
       let maxScore = 0;
       let correctCount = 0;
       let incorrectCount = 0;
-
       const questionResultsForDb: Array<{
         questionId: string;
         isCorrect: boolean;
         pointsEarned: number;
         maxPoints: number;
       }> = [];
-
       const reviewForClient: Array<{
         questionId: string;
         selectedIndices: number[];
@@ -1311,18 +1605,16 @@ async function startServer() {
       }> = [];
 
       for (const qRow of questionRows) {
-        const qId = qRow.id;
-        const qOptions = Array.isArray(qRow.data.options) ? qRow.data.options : [];
-        const qPoints = Math.min(1000, Math.max(1, Math.round(Number(qRow.data.points || 10))));
+        const qId = qRow.questionId;
+        const qPoints = Math.min(1000, Math.max(1, Math.round(Number(qRow.points || 10))));
         maxScore += qPoints;
 
-        const keyDoc = keyMap.get(`customQuizzes/${quizId}/answerKeys/${qId}`);
-        const rawCorrect = Array.isArray(keyDoc?.correctIndices) ? keyDoc.correctIndices : [];
+        const keyDoc = keyMap[qId];
         const correctIndices = Array.from(
           new Set(
-            rawCorrect
+            (keyDoc?.correctIndices || [])
               .map((n) => Number(n))
-              .filter((n) => Number.isInteger(n) && n >= 0 && n < Math.max(2, qOptions.length)),
+              .filter((n) => Number.isInteger(n) && n >= 0 && n < Math.max(2, qRow.options.length)),
           ),
         ).sort((a, b) => a - b);
 
@@ -1336,7 +1628,7 @@ async function startServer() {
           new Set(
             selectedArr
               .map((n) => Number(n))
-              .filter((n) => Number.isInteger(n) && n >= 0 && n < Math.max(2, qOptions.length)),
+              .filter((n) => Number.isInteger(n) && n >= 0 && n < Math.max(2, qRow.options.length)),
           ),
         ).sort((a, b) => a - b);
 
@@ -1353,15 +1645,7 @@ async function startServer() {
           incorrectCount += 1;
         }
 
-        if (questionResultsForDb.length < 500) {
-          questionResultsForDb.push({
-            questionId: qId,
-            isCorrect,
-            pointsEarned,
-            maxPoints: qPoints,
-          });
-        }
-
+        questionResultsForDb.push({ questionId: qId, isCorrect, pointsEarned, maxPoints: qPoints });
         const reviewItem: {
           questionId: string;
           selectedIndices: number[];
@@ -1377,12 +1661,8 @@ async function startServer() {
           pointsEarned,
           maxPoints: qPoints,
         };
-        if (showCorrectAnswers) {
-          reviewItem.correctIndices = correctIndices;
-        }
-        if (showExplanations) {
-          reviewItem.explanation = String(keyDoc?.explanation || '');
-        }
+        if (showCorrectAnswers) reviewItem.correctIndices = correctIndices;
+        if (showExplanations) reviewItem.explanation = String(keyDoc?.explanation || '');
         reviewForClient.push(reviewItem);
       }
 
@@ -1392,61 +1672,38 @@ async function startServer() {
       const passed = percentage >= passingPercentage;
       const clampedDuration = Math.max(1, Math.min(28800, Math.round(Number(durationSec) || 10)));
 
-      // 7. Load participant display name & avatar
-      const userDoc = await fsGetDoc(`users/${uid}`, caller.idToken);
-      const participantName = String(userDoc?.username || bodyParticipantName || 'Participant').slice(0, 50);
-      const participantAvatar = String(userDoc?.avatarUrl || bodyParticipantAvatar || '').slice(0, 500);
+      const userDoc = ensureUserRecord(caller);
+      const participantName = String(userDoc.username || bodyName || 'Participant').slice(0, 50);
+      const participantAvatar = String(userDoc.avatarUrl || bodyAvatar || '').slice(0, 500);
+      const now = Date.now();
+      const attemptId = `cqa_${uid.slice(0, 12)}_${now.toString(36)}_${crypto.randomBytes(3).toString('hex')}`;
 
-      const attemptId = `cqa_${uid.slice(0, 12)}_${suffix}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-      const prevAttemptCount = Number(quizDoc.attemptCount || 0);
-      const prevScorePctSum = Number(quizDoc.scorePctSum || 0);
-      const nextAttemptCount = prevAttemptCount + 1;
-      const nextScorePctSum = prevScorePctSum + percentage;
-      const nextAvgScorePct = Math.min(100, Math.max(0, Math.round(nextScorePctSum / nextAttemptCount)));
+      store.customQuizAttempts[attemptId] = {
+        id: attemptId,
+        uid,
+        participantName,
+        participantAvatar,
+        quizId,
+        quizTitle: quizDoc.title,
+        creatorId: quizDoc.creatorId,
+        score,
+        maxScore: safeMaxScore,
+        correctCount,
+        incorrectCount,
+        totalQuestions: questionRows.length,
+        percentage,
+        passed,
+        durationSec: clampedDuration,
+        leaderboardEnabled: enableLeaderboard,
+        questionResults: questionResultsForDb,
+        completedAt: now,
+      };
 
-      // 8. Commit immutable attempt + aggregate quiz metrics
-      await fsCommit(
-        [
-          {
-            update: {
-              name: docName(`customQuizAttempts/${attemptId}`),
-              fields: toFsFields({
-                uid,
-                participantName,
-                participantAvatar,
-                quizId,
-                quizTitle: String(quizDoc.title || 'Custom Quiz').slice(0, 120),
-                creatorId: String(quizDoc.creatorId || ''),
-                score,
-                maxScore: safeMaxScore,
-                correctCount,
-                incorrectCount,
-                totalQuestions: Math.min(500, questionRows.length),
-                percentage,
-                passed,
-                durationSec: clampedDuration,
-                leaderboardEnabled: enableLeaderboard,
-                questionResults: questionResultsForDb,
-              }),
-            },
-            currentDocument: { exists: false },
-            updateTransforms: [{ fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-          {
-            update: {
-              name: docName(`customQuizzes/${quizId}`),
-              fields: toFsFields({
-                attemptCount: nextAttemptCount,
-                scorePctSum: nextScorePctSum,
-                avgScorePct: nextAvgScorePct,
-              }),
-            },
-            updateMask: { fieldPaths: ['attemptCount', 'scorePctSum', 'avgScorePct'] },
-            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-          },
-        ],
-        caller.idToken,
-      );
+      quizDoc.attemptCount += 1;
+      quizDoc.scorePctSum += percentage;
+      quizDoc.avgScorePct = Math.min(100, Math.max(0, Math.round(quizDoc.scorePctSum / quizDoc.attemptCount)));
+      quizDoc.updatedAt = now;
+      saveStore();
 
       return res.json({
         attemptId,
@@ -1465,8 +1722,243 @@ async function startServer() {
       });
     } catch (err) {
       console.error('POST /api/custom-quizzes/submit error:', err);
-      return res.status(500).json({ error: 'Could not grade and save your quiz submission. Please try again.' });
+      return res.status(500).json({ error: 'Could not grade and save your quiz submission.' });
     }
+  });
+
+  app.get('/api/custom-quizzes/:quizId/my-attempts', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const list = Object.values(store.customQuizAttempts)
+      .filter((a) => a.quizId === req.params.quizId && a.uid === caller.uid)
+      .sort((a, b) => b.completedAt - a.completedAt);
+    return res.json({ attempts: list });
+  });
+
+  app.get('/api/custom-quizzes/:quizId/leaderboard', (req, res) => {
+    const store = getStore();
+    const rows = Object.values(store.customQuizAttempts).filter(
+      (a) => a.quizId === req.params.quizId && a.leaderboardEnabled,
+    );
+    const bestByUid = new Map<string, (typeof rows)[number]>();
+    for (const row of rows) {
+      const prev = bestByUid.get(row.uid);
+      if (!prev || row.score > prev.score || (row.score === prev.score && row.durationSec < prev.durationSec)) {
+        bestByUid.set(row.uid, row);
+      }
+    }
+    const leaderboard = Array.from(bestByUid.values())
+      .sort((a, b) => b.score - a.score || a.durationSec - b.durationSec)
+      .slice(0, 25);
+    return res.json({ leaderboard });
+  });
+
+  app.get('/api/custom-quizzes/:quizId/analytics', async (req, res) => {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const quiz = store.customQuizzes[req.params.quizId];
+    if (!quiz) return res.status(404).json({ error: 'Quiz not found.' });
+    if (quiz.creatorId !== caller.uid && !isCallerAdmin(caller)) {
+      return res.status(403).json({ error: 'Permission denied.' });
+    }
+    const attempts = Object.values(store.customQuizAttempts)
+      .filter((a) => a.quizId === quiz.id)
+      .sort((a, b) => b.completedAt - a.completedAt);
+    return res.json({ attempts });
+  });
+
+  // --------------------------------------------------------------------------
+  // ADMIN ROUTES
+  // --------------------------------------------------------------------------
+  async function requireAdminCaller(req: express.Request, res: express.Response): Promise<VerifiedCaller | null> {
+    const caller = await requireAuthenticatedUser(req, res);
+    if (!caller) return null;
+    ensureUserRecord(caller);
+    if (!isCallerAdmin(caller)) {
+      res.status(403).json({ error: 'Administrator privileges required.' });
+      return null;
+    }
+    return caller;
+  }
+
+  app.get('/api/admin/categories', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const categories = Object.values(store.categories).sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
+    return res.json({ categories });
+  });
+
+  app.post('/api/admin/categories', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const cat = req.body || {};
+    const slug = String(cat.slug || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9-]/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '');
+    const id = String(cat.id || slug || `cat-${Date.now().toString(36)}`);
+    const now = Date.now();
+    store.categories[id] = {
+      id,
+      name: String(cat.name || '').trim().slice(0, 60),
+      slug: slug.slice(0, 60),
+      description: String(cat.description || '').trim().slice(0, 220),
+      icon: String(cat.icon || 'BookOpen').trim().slice(0, 40) || 'BookOpen',
+      color: String(cat.color || '#34D399').trim().slice(0, 30) || '#34D399',
+      active: Boolean(cat.active),
+      order: Math.max(0, Math.min(1000, Math.round(Number(cat.order) || 1))),
+      createdAt: store.categories[id]?.createdAt || now,
+      updatedAt: now,
+    };
+    saveStore();
+    return res.json({ id });
+  });
+
+  app.delete('/api/admin/categories/:id', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    delete store.categories[req.params.id];
+    saveStore();
+    return res.json({ deleted: true });
+  });
+
+  app.put('/api/admin/game-config', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const cfg = req.body || {};
+    store.gameConfig = {
+      classicQuestionCount: Math.max(5, Math.min(50, Math.round(Number(cfg.classicQuestionCount) || 20))),
+      classicSecondsPerQuestion: Math.max(5, Math.min(120, Math.round(Number(cfg.classicSecondsPerQuestion) || 20))),
+      blitzDurationSeconds: Math.max(15, Math.min(300, Math.round(Number(cfg.blitzDurationSeconds) || 60))),
+      masteryQuestionCount: Math.max(5, Math.min(50, Math.round(Number(cfg.masteryQuestionCount) || 30))),
+      survivalLives: Math.max(1, Math.min(10, Math.round(Number(cfg.survivalLives) || 3))),
+      dailyQuestionCount: Math.max(5, Math.min(20, Math.round(Number(cfg.dailyQuestionCount) || 10))),
+    };
+    saveStore();
+    return res.json({ config: store.gameConfig });
+  });
+
+  app.get('/api/admin/questions', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const questions = Object.values(store.questions).map((q) => {
+      const k = store.questionKeys[q.id];
+      return {
+        ...q,
+        correctIndex: k?.correctIndex ?? 0,
+        explanation: k?.explanation ?? '',
+      };
+    });
+    return res.json({ questions });
+  });
+
+  app.post('/api/admin/questions', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const payload = req.body || {};
+    const id = String(payload.id || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
+    const cleanText = String(payload.text || '').trim().slice(0, 500);
+    const rawOpts = Array.isArray(payload.options) ? payload.options : ['', '', '', ''];
+    const cleanOptions = [0, 1, 2, 3].map((i) => String(rawOpts[i] || '').trim().slice(0, 200)) as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    const now = Date.now();
+    store.questions[id] = {
+      id,
+      text: cleanText,
+      options: cleanOptions,
+      categoryId: String(payload.categoryId || 'science'),
+      difficulty: ['easy', 'medium', 'hard'].includes(String(payload.difficulty)) ? payload.difficulty : 'medium',
+      points: Math.max(10, Math.min(500, Math.round(Number(payload.points) || 100))),
+      imageUrl: sanitizeImageUrl(String(payload.imageUrl || '')).slice(0, 600),
+      active: payload.active !== false,
+      promptHash: hashPrompt(cleanText),
+      createdBy: store.questions[id]?.createdBy || caller.uid,
+      createdAt: store.questions[id]?.createdAt || now,
+      updatedAt: now,
+    };
+    store.questionKeys[id] = {
+      questionId: id,
+      correctIndex: Math.max(0, Math.min(3, Math.round(Number(payload.correctIndex) || 0))),
+      explanation: String(payload.explanation || '').trim().slice(0, 500),
+      updatedAt: now,
+    };
+    saveStore();
+    return res.json({ id });
+  });
+
+  app.delete('/api/admin/questions/:id', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    delete store.questions[req.params.id];
+    delete store.questionKeys[req.params.id];
+    saveStore();
+    return res.json({ deleted: true });
+  });
+
+  app.post('/api/admin/seed-vault', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const result = seedStarterVaultIntoStore(store, caller.uid);
+    saveStore();
+    return res.json(result);
+  });
+
+  app.get('/api/admin/users', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const users = Object.values(store.users)
+      .map(toPublicProfile)
+      .sort((a, b) => (b.totalPoints || 0) - (a.totalPoints || 0))
+      .slice(0, 150);
+    return res.json({ users });
+  });
+
+  app.get('/api/admin/sessions', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const sessions = Object.values(store.gameSessions)
+      .sort((a, b) => b.completedAt - a.completedAt)
+      .slice(0, 150);
+    return res.json({ sessions });
+  });
+
+  app.get('/api/admin/custom-quizzes', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const quizzes = Object.values(store.customQuizzes)
+      .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))
+      .slice(0, 250);
+    return res.json({ quizzes });
+  });
+
+  app.post('/api/admin/users/:uid/role', async (req, res) => {
+    const caller = await requireAdminCaller(req, res);
+    if (!caller) return;
+    const store = getStore();
+    const target = store.users[req.params.uid];
+    if (!target) return res.status(404).json({ error: 'User not found.' });
+    target.role = req.body?.makeAdmin ? 'admin' : 'player';
+    target.updatedAt = Date.now();
+    saveStore();
+    return res.json({ role: target.role });
   });
 
   // --------------------------------------------------------------------------
@@ -1533,9 +2025,10 @@ async function startServer() {
     const choice = typeof selectedIndex === 'number' ? selectedIndex : -1;
     const isCorrect = choice === q.correctIndex;
     const clampedMs = typeof elapsedMs === 'number' ? Math.max(0, Math.min(60000, elapsedMs)) : 10000;
-    const speedBonus = isCorrect && (session.mode === 'blitz' || session.mode === 'classic' || session.mode === 'daily')
-      ? Math.max(0, Math.round(((15000 - Math.min(15000, clampedMs)) / 15000) * 50))
-      : 0;
+    const speedBonus =
+      isCorrect && (session.mode === 'blitz' || session.mode === 'classic' || session.mode === 'daily')
+        ? Math.max(0, Math.round(((15000 - Math.min(15000, clampedMs)) / 15000) * 50))
+        : 0;
     const pointsAwarded = isCorrect ? q.points + speedBonus : 0;
 
     session.answers.set(q.id, { selectedIndex: choice, isCorrect, pointsAwarded });

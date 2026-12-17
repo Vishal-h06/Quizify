@@ -67,12 +67,12 @@ export function SettingsPage() {
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | 'about' | null>(null);
 
   useEffect(() => {
-    if (firebaseUser?.emailVerified && profile?.friends?.length) {
+    if (firebaseUser && profile?.friends?.length) {
       fetchFriendProfiles(profile.friends).then(setFriendList).catch(() => {});
     } else {
       setFriendList([]);
     }
-  }, [firebaseUser?.emailVerified, profile?.friends]);
+  }, [firebaseUser, profile?.friends]);
 
   const handleGoogleSignIn = async () => {
     setGoogleBusy(true);
@@ -102,9 +102,7 @@ export function SettingsPage() {
       showToast('Avatar uploaded! Click Save Changes to apply.', 'success');
     } catch (err) {
       showToast(
-        err instanceof Error
-          ? `${err.message} (Ensure Firebase Storage is enabled in your Firebase Console, or choose a preset avatar.)`
-          : 'Avatar upload failed.',
+        err instanceof Error ? err.message : 'Avatar upload failed.',
         'error',
       );
     } finally {
@@ -511,7 +509,7 @@ export function SettingsPage() {
                 />
               </label>
               <p className="text-[11px] text-[var(--qm-muted)]">
-                PNG/JPG up to 4 MB via Firebase Storage, or pick a preset below.
+                PNG/JPG up to 4 MB, or pick a preset below.
               </p>
             </div>
           </div>
@@ -599,7 +597,7 @@ export function SettingsPage() {
           {legalModal === 'privacy' && (
             <>
               <p>
-                QuizMaster stores only your chosen username, avatar, gameplay statistics, theme preferences, and verified leaderboard entries in Cloud Firestore.
+                QuizMaster stores only your chosen username, avatar, gameplay statistics, theme preferences, and verified leaderboard entries.
               </p>
               <p>
                 Your account email address is isolated in a private document readable only by you and authorized administrators—it is never shown on public leaderboards.
