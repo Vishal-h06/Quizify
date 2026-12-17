@@ -4,7 +4,6 @@ import fs from 'fs';
 import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, WebSocket } from 'ws';
 import { DEFAULT_CATEGORIES, TRIVIA_VAULT, type VaultQuestion } from './server/triviaVault.ts';
 
@@ -569,6 +568,10 @@ async function startServer() {
   // Health Check
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'quizmaster', firebaseConfigured: Boolean(PROJECT_ID && PROJECT_ID !== 'remixed-project-id') });
+  });
+
+  app.get('/healthz', (_req, res) => {
+    res.status(200).send('ok');
   });
 
   // Starter seed vault
@@ -1714,20 +1717,34 @@ async function startServer() {
   });
 
   // --------------------------------------------------------------------------
-  // VITE MIDDLEWARE (DEV) OR STATIC DIST (PROD)
+  // VITE MIDDLEWARE (DEV) OR STATIC DIST (PROD / RENDER)
   // --------------------------------------------------------------------------
-  const isProd = process.env.NODE_ENV === 'production';
+  const isRender = Boolean(
+    process.env.RENDER || process.env.RENDER_SERVICE_ID || process.env.RENDER_EXTERNAL_URL,
+  );
+  const isProd = process.env.NODE_ENV === 'production' || isRender;
+  const distDir = path.resolve(__dirname, 'dist');
+  const indexHtmlPath = path.join(distDir, 'index.html');
+
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    if (!fs.existsSync(indexHtmlPath)) {
+      console.log('dist/index.html missing in production — running Vite build...');
+      const { build } = await import('vite');
+      await build({ root: __dirname });
+    }
+    app.use(express.static(distDir, { index: 'index.html' }));
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        return res.status(404).json({ error: 'API route not found.' });
+      }
+      return res.sendFile(indexHtmlPath);
     });
   }
 
