@@ -19,6 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import {
+  checkTodayDailyAttempt,
   fetchActiveCategories,
   fetchDailyChallengeQuestions,
   fetchGlobalGameConfig,
@@ -29,11 +30,19 @@ import {
   submitGuestAnswer,
   submitSignedInAnswer,
 } from '../services/gameService';
-import { BADGE_CATALOG, CATEGORY_PRESETS, DEFAULT_GAME_CONFIG, formatDuration, TROPHY_EMBLEM_URL } from '../lib/constants';
+import {
+  BADGE_CATALOG,
+  CATEGORY_PRESETS,
+  DEFAULT_GAME_CONFIG,
+  formatDuration,
+  sanitizeImageUrl,
+  TROPHY_EMBLEM_URL,
+} from '../lib/constants';
 import { playTone } from '../lib/audio';
 import { Modal } from '../components/ui/Modal';
 import type {
   AnswerCheckResponse,
+  DailyAttemptRecord,
   GameFinishResponse,
   GameMode,
   GlobalGameConfig,
@@ -65,7 +74,8 @@ export function QuizPlayPage() {
     : 'classic') as PlayableMode;
   const categoryId = mode === 'daily' ? 'overall' : searchParams.get('category') || 'overall';
 
-  const [phase, setPhase] = useState<'LOADING' | 'EMPTY' | 'PLAYING' | 'FINISHED'>('LOADING');
+  const [phase, setPhase] = useState<'LOADING' | 'EMPTY' | 'DAILY_DONE' | 'PLAYING' | 'FINISHED'>('LOADING');
+  const [dailyRecord, setDailyRecord] = useState<DailyAttemptRecord | null>(null);
   const [categoryName, setCategoryName] = useState('All Categories Mix');
   const [config, setConfig] = useState<GlobalGameConfig>(DEFAULT_GAME_CONFIG);
   const [sessionId, setSessionId] = useState('');
@@ -86,11 +96,27 @@ export function QuizPlayPage() {
   const gameStartedAtRef = useRef<number>(Date.now());
   const questionShownAtRef = useRef<number>(Date.now());
   const finishTriggeredRef = useRef<boolean>(false);
+  const currentIdxRef = useRef<number>(0);
+  currentIdxRef.current = currentIdx;
+  const blitzAdvanceTimerRef = useRef<number | null>(null);
+  const survivalFinishTimerRef = useRef<number | null>(null);
+  const timedOutQuestionIdRef = useRef<string | null>(null);
 
   const [useLocalFallback, setUseLocalFallback] = useState(false);
+  const canPersistVerified = Boolean(firebaseUser && firebaseUser.emailVerified);
+
+  useEffect(() => {
+    return () => {
+      if (blitzAdvanceTimerRef.current) window.clearTimeout(blitzAdvanceTimerRef.current);
+      if (survivalFinishTimerRef.current) window.clearTimeout(survivalFinishTimerRef.current);
+    };
+  }, []);
 
   const initGame = useCallback(async () => {
+    if (blitzAdvanceTimerRef.current) window.clearTimeout(blitzAdvanceTimerRef.current);
+    if (survivalFinishTimerRef.current) window.clearTimeout(survivalFinishTimerRef.current);
     setPhase('LOADING');
+    setDailyRecord(null);
     setAnswers({});
     setSelectedChoice(null);
     setCurrentIdx(0);
@@ -99,10 +125,20 @@ export function QuizPlayPage() {
     setResult(null);
     setImgFailed(false);
     finishTriggeredRef.current = false;
+    timedOutQuestionIdRef.current = null;
 
     try {
       const [cfg, cats] = await Promise.all([fetchGlobalGameConfig(), fetchActiveCategories()]);
       setConfig(cfg);
+
+      if (mode === 'daily' && canPersistVerified && firebaseUser) {
+        const alreadyDone = await checkTodayDailyAttempt(firebaseUser.uid);
+        if (alreadyDone) {
+          setDailyRecord(alreadyDone);
+          setPhase('DAILY_DONE');
+          return;
+        }
+      }
 
       const matchedCat =
         cats.find((c) => c.id === categoryId) ||
@@ -120,14 +156,14 @@ export function QuizPlayPage() {
               : 40;
 
       let fetched: TriviaQuestion[] = [];
-      if (firebaseUser) {
+      if (canPersistVerified) {
         fetched =
           mode === 'daily'
             ? await fetchDailyChallengeQuestions(cfg.dailyQuestionCount)
             : await fetchPlayableQuestions(categoryId, desiredCount);
       }
 
-      if (fetched.length > 0) {
+      if (fetched.length > 0 && canPersistVerified) {
         setUseLocalFallback(false);
         setSessionId(`${mode}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`);
         setQuestions(fetched);
@@ -150,7 +186,7 @@ export function QuizPlayPage() {
       showToast(err instanceof Error ? err.message : 'Could not load trivia questions.', 'error');
       setPhase('EMPTY');
     }
-  }, [categoryId, firebaseUser, mode, showToast]);
+  }, [canPersistVerified, categoryId, firebaseUser, mode, showToast]);
 
   useEffect(() => {
     initGame();
@@ -225,6 +261,13 @@ export function QuizPlayPage() {
     ],
   );
 
+  const answersRef = useRef(answers);
+  answersRef.current = answers;
+  const speedBonusRef = useRef(speedBonusTotal);
+  speedBonusRef.current = speedBonusTotal;
+  const finalizeRef = useRef(finalizeRun);
+  finalizeRef.current = finalizeRun;
+
   const handleSelectOption = useCallback(
     async (choiceIndex: number) => {
       if (!currentQuestion || currentFeedback || submitting || phase !== 'PLAYING') return;
@@ -248,10 +291,11 @@ export function QuizPlayPage() {
               mode,
             });
 
-        const nextAnswers = { ...answers, [currentQuestion.id]: feedback };
+        const nextAnswers = { ...answersRef.current, [currentQuestion.id]: feedback };
+        answersRef.current = nextAnswers;
         setAnswers(nextAnswers);
         const bonusDelta = feedback.isCorrect ? Math.max(0, feedback.pointsAwarded - feedback.basePoints) : 0;
-        const nextSpeedBonus = speedBonusTotal + bonusDelta;
+        const nextSpeedBonus = speedBonusRef.current + bonusDelta;
 
         if (feedback.isCorrect) {
           setScore((s) => s + feedback.pointsAwarded);
@@ -263,27 +307,27 @@ export function QuizPlayPage() {
             const nextLives = Math.max(0, lives - 1);
             setLives(nextLives);
             if (nextLives === 0) {
-              setTimeout(() => {
-                finalizeRun(Object.keys(nextAnswers), nextSpeedBonus);
+              survivalFinishTimerRef.current = window.setTimeout(() => {
+                void finalizeRef.current(Object.keys(nextAnswers), nextSpeedBonus);
               }, 950);
             }
           }
         }
 
-        // Fast Blitz auto-advance after short feedback flash
+        // Fast Blitz auto-advance after short feedback flash (side effects kept outside state updaters)
         if (mode === 'blitz') {
-          setTimeout(() => {
-            setCurrentIdx((idx) => {
-              if (idx + 1 >= questions.length) {
-                finalizeRun(Object.keys(nextAnswers), nextSpeedBonus);
-                return idx;
-              }
-              questionShownAtRef.current = Date.now();
-              setSelectedChoice(null);
-              setImgFailed(false);
-              return idx + 1;
-            });
-          }, 520);
+          if (blitzAdvanceTimerRef.current) window.clearTimeout(blitzAdvanceTimerRef.current);
+          blitzAdvanceTimerRef.current = window.setTimeout(() => {
+            const idx = currentIdxRef.current;
+            if (idx + 1 >= questions.length) {
+              void finalizeRef.current(Object.keys(answersRef.current), nextSpeedBonus);
+              return;
+            }
+            questionShownAtRef.current = Date.now();
+            setSelectedChoice(null);
+            setImgFailed(false);
+            setCurrentIdx(idx + 1);
+          }, 480);
         }
       } catch (err) {
         setSelectedChoice(null);
@@ -293,10 +337,8 @@ export function QuizPlayPage() {
       }
     },
     [
-      answers,
       currentFeedback,
       currentQuestion,
-      finalizeRun,
       lives,
       mode,
       phase,
@@ -305,64 +347,74 @@ export function QuizPlayPage() {
       settings.soundEnabled,
       settings.vibrationEnabled,
       showToast,
-      speedBonusTotal,
       submitting,
       useLocalFallback,
     ],
   );
 
-  // Countdown Timers
+  const handleSelectRef = useRef(handleSelectOption);
+  handleSelectRef.current = handleSelectOption;
+
+  // Pure countdown tick (no side effects inside state updater; Blitz never resets on option clicks)
   useEffect(() => {
     if (phase !== 'PLAYING' || exitOpen) return;
 
-    // Modes with per-question countdown (Classic & Daily)
     if (mode === 'classic' || mode === 'daily') {
       if (currentFeedback || submitting) return;
-      const timer = setInterval(() => {
+      const timer = window.setInterval(() => {
         setTimeLeft((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            handleSelectOption(-1);
-            return 0;
-          }
-          if (prev <= 6) playTone('tick', settings.soundEnabled, false);
+          if (prev <= 1) return 0;
+          if (prev <= 7) playTone('tick', settings.soundEnabled, false);
           return prev - 1;
         });
       }, 1000);
-      return () => clearInterval(timer);
+      return () => window.clearInterval(timer);
     }
 
-    // Blitz 60s global countdown
     if (mode === 'blitz') {
-      const timer = setInterval(() => {
+      const timer = window.setInterval(() => {
         setTimeLeft((prev) => {
-          if (prev <= 1) {
-            clearInterval(timer);
-            finalizeRun();
-            return 0;
-          }
-          if (prev <= 10) playTone('tick', settings.soundEnabled, false);
+          if (prev <= 1) return 0;
+          if (prev <= 11) playTone('tick', settings.soundEnabled, false);
           return prev - 1;
         });
       }, 1000);
-      return () => clearInterval(timer);
+      return () => window.clearInterval(timer);
     }
-  }, [phase, exitOpen, mode, currentFeedback, submitting, handleSelectOption, finalizeRun, settings.soundEnabled]);
+  }, [phase, exitOpen, mode, currentFeedback, submitting, settings.soundEnabled]);
+
+  // Trigger timeout transition safely outside interval updaters
+  useEffect(() => {
+    if (phase !== 'PLAYING' || exitOpen || timeLeft !== 0) return;
+    if (mode === 'blitz') {
+      void finalizeRef.current(Object.keys(answersRef.current), speedBonusRef.current);
+      return;
+    }
+    if ((mode === 'classic' || mode === 'daily') && currentQuestion && !currentFeedback && !submitting) {
+      if (timedOutQuestionIdRef.current === currentQuestion.id) return;
+      timedOutQuestionIdRef.current = currentQuestion.id;
+      void handleSelectRef.current(-1);
+    }
+  }, [phase, exitOpen, timeLeft, mode, currentQuestion, currentFeedback, submitting]);
 
   const handleNext = useCallback(() => {
     playTone('click', settings.soundEnabled, settings.vibrationEnabled);
     if (currentIdx + 1 >= questions.length) {
-      finalizeRun();
+      void finalizeRef.current();
       return;
     }
-    setCurrentIdx((i) => i + 1);
+    const nextIdx = currentIdx + 1;
+    const nextQuestion = questions[nextIdx];
+    const nextAlreadyAnswered = Boolean(nextQuestion && answersRef.current[nextQuestion.id]);
+    setCurrentIdx(nextIdx);
     setSelectedChoice(null);
     setImgFailed(false);
     questionShownAtRef.current = Date.now();
-    if (mode === 'classic' || mode === 'daily') {
+    if ((mode === 'classic' || mode === 'daily') && !nextAlreadyAnswered) {
+      timedOutQuestionIdRef.current = null;
       setTimeLeft(config.classicSecondsPerQuestion);
     }
-  }, [config.classicSecondsPerQuestion, currentIdx, finalizeRun, mode, questions.length, settings.soundEnabled, settings.vibrationEnabled]);
+  }, [config.classicSecondsPerQuestion, currentIdx, mode, questions, settings.soundEnabled, settings.vibrationEnabled]);
 
   const handlePrev = useCallback(() => {
     if (currentIdx <= 0) return;
@@ -401,6 +453,48 @@ export function QuizPlayPage() {
           <div className="w-12 h-12 mx-auto rounded-2xl border-4 border-[var(--qm-primary)] border-t-transparent animate-spin" />
           <h2 className="font-display text-2xl font-bold text-[var(--qm-heading)]">Shuffling Questions...</h2>
           <p className="text-sm text-[var(--qm-secondary)]">Preparing your {MODE_META[mode].title} round.</p>
+        </div>
+      </div>
+    );
+  }
+
+  // DAILY ALREADY COMPLETED STATE
+  if (phase === 'DAILY_DONE' && dailyRecord) {
+    return (
+      <div className="min-h-[70vh] flex items-center justify-center">
+        <div className="qm-card p-7 text-center max-w-md w-full space-y-5">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FFE681] text-[#17150A] border-2 border-[var(--qm-border)] flex items-center justify-center">
+            <Trophy className="w-7 h-7" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="font-display text-2xl font-bold text-[var(--qm-heading)]">
+              Today&apos;s Challenge Completed!
+            </h2>
+            <p className="text-sm text-[var(--qm-secondary)]">
+              You already played today&apos;s 10-question daily quiz. Come back tomorrow for a fresh set!
+            </p>
+          </div>
+          <div className="p-4 rounded-2xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] grid grid-cols-2 gap-3">
+            <div>
+              <p className="text-xs font-semibold text-[var(--qm-muted)]">Score</p>
+              <p className="font-mono text-2xl font-bold text-[#FFE681] tabular-nums">
+                {dailyRecord.score.toLocaleString()}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs font-semibold text-[var(--qm-muted)]">Correct</p>
+              <p className="font-mono text-2xl font-bold text-[#34D399] tabular-nums">
+                {dailyRecord.correctCount}/{dailyRecord.totalQuestions}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/')}
+            className="qm-btn-tactile w-full min-h-[48px] px-5 py-3 rounded-2xl bg-[var(--qm-primary)] text-[var(--qm-primary-ink)] font-bold text-sm"
+          >
+            Return to Play Hub
+          </button>
         </div>
       </div>
     );
@@ -524,6 +618,22 @@ export function QuizPlayPage() {
             </p>
           )}
 
+          {/* Guest Notice */}
+          {result.guestUnsaved && (
+            <div className="p-4 rounded-2xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] flex flex-col sm:flex-row items-center justify-between gap-3 text-left">
+              <p className="text-xs sm:text-sm text-[var(--qm-secondary)]">
+                Playing in Guest practice mode — sign in with Google to save your XP, streaks, badges, and leaderboard rank!
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="shrink-0 px-4 py-2 rounded-xl bg-[#FFE681] text-[#17150A] font-extrabold text-xs cursor-pointer"
+              >
+                Sign In to Save
+              </button>
+            </div>
+          )}
+
           {/* Action Buttons */}
           <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
             {mode !== 'daily' && (
@@ -630,10 +740,10 @@ export function QuizPlayPage() {
             <span className="font-mono tabular-nums">#{currentIdx + 1}</span>
           </div>
 
-          {currentQuestion.imageUrl && !imgFailed && (
+          {sanitizeImageUrl(currentQuestion.imageUrl) && !imgFailed && (
             <div className="rounded-2xl overflow-hidden border-2 border-[var(--qm-border-subtle)] max-h-64 bg-black/20 flex items-center justify-center">
               <img
-                src={currentQuestion.imageUrl}
+                src={sanitizeImageUrl(currentQuestion.imageUrl)}
                 alt="Trivia clue"
                 referrerPolicy="no-referrer"
                 onError={() => setImgFailed(true)}

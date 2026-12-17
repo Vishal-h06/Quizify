@@ -14,7 +14,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import { getOrCreatePlayerId } from '../lib/playerIdentity';
 import {
   DEFAULT_GAME_CONFIG,
@@ -49,11 +49,26 @@ export async function uploadImageAsset(file: File, folder: 'avatars' | 'question
   if (file.size > 4 * 1024 * 1024) {
     throw new Error('Image must be 4 MB or smaller.');
   }
-  const uid = getOrCreatePlayerId();
+  const uid = auth?.currentUser?.uid || getOrCreatePlayerId();
   const safeExt = (file.name.split('.').pop() || 'jpg').replace(/[^a-zA-Z0-9]/g, '').slice(0, 6) || 'jpg';
   const fileRef = ref(storage, `${folder}/${uid}/${Date.now()}.${safeExt}`);
   await uploadBytes(fileRef, file, { contentType: file.type });
   return getDownloadURL(fileRef);
+}
+
+async function getVerifiedAuthHeaders(): Promise<Record<string, string>> {
+  const user = auth?.currentUser;
+  if (!user) {
+    throw new Error('Please sign in with Google or your account to continue.');
+  }
+  if (!user.emailVerified) {
+    throw new Error('Please verify your email address before saving or submitting.');
+  }
+  const token = await user.getIdToken();
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
 }
 
 // ============================================================================
@@ -179,15 +194,18 @@ export async function fetchPlayableQuestions(categoryId: string, desiredCount: n
   const path = 'questions';
   try {
     const col = collection(db, path);
-    const q =
-      categoryId && categoryId !== 'overall' && categoryId !== 'all'
-        ? query(col, where('active', '==', true), where('categoryId', '==', categoryId), limit(120))
-        : query(col, where('active', '==', true), limit(160));
+    const isSpecificCategory = Boolean(categoryId && categoryId !== 'overall' && categoryId !== 'all');
+    // Single-field query avoids requiring a custom Firestore composite index on (active, categoryId)
+    const q = isSpecificCategory
+      ? query(col, where('categoryId', '==', categoryId), limit(160))
+      : query(col, where('active', '==', true), limit(180));
     const snap = await getDocs(q);
-    let items = snap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as Omit<TriviaQuestion, 'id'>),
-    }));
+    const items = snap.docs
+      .map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<TriviaQuestion, 'id'>),
+      }))
+      .filter((item) => item.active !== false);
 
     // Shuffle Fisher-Yates
     for (let i = items.length - 1; i > 0; i--) {
@@ -195,13 +213,21 @@ export async function fetchPlayableQuestions(categoryId: string, desiredCount: n
       [items[i], items[j]] = [items[j], items[i]];
     }
 
-    // If a specific category has fewer questions than needed for Blitz/Survival, optionally pull extras when categoryId === 'overall'
-    if (items.length < desiredCount && (!categoryId || categoryId === 'overall')) {
-      return items;
-    }
     return items.slice(0, Math.min(desiredCount, items.length));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function checkTodayDailyAttempt(uid: string): Promise<DailyAttemptRecord | null> {
+  const todayKey = getTodayDateKey();
+  const path = `dailyAttempts/${uid}_${todayKey}`;
+  try {
+    const snap = await getDoc(doc(db, 'dailyAttempts', `${uid}_${todayKey}`));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<DailyAttemptRecord, 'id'>) };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
   }
 }
 
@@ -287,7 +313,7 @@ export async function saveQuestionAdmin(payload: {
   imageUrl: string;
   active: boolean;
 }): Promise<string> {
-  const uid = getOrCreatePlayerId();
+  const uid = auth?.currentUser?.uid || getOrCreatePlayerId();
 
   const id = payload.id || `q_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
   const cleanText = payload.text.trim().slice(0, 500);
@@ -360,7 +386,7 @@ export async function deleteQuestionAdmin(questionId: string): Promise<void> {
 }
 
 export async function seedStarterBankAdmin(): Promise<{ categoriesAdded: number; questionsAdded: number }> {
-  const uid = getOrCreatePlayerId();
+  const uid = auth?.currentUser?.uid || getOrCreatePlayerId();
 
   const res = await fetch('/api/seed-vault');
   if (!res.ok) {
@@ -456,12 +482,11 @@ export async function submitSignedInAnswer(params: {
   elapsedMs: number;
   mode: GameMode;
 }): Promise<AnswerCheckResponse> {
+  const headers = await getVerifiedAuthHeaders();
   const res = await fetch('/api/game/answer', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ ...params, uid: getOrCreatePlayerId() }),
+    headers,
+    body: JSON.stringify(params),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Could not verify answer.');
@@ -477,12 +502,11 @@ export async function finishSignedInGame(params: {
   questionIds: string[];
   speedBonusTotal: number;
 }): Promise<GameFinishResponse> {
+  const headers = await getVerifiedAuthHeaders();
   const res = await fetch('/api/game/finish', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ ...params, uid: getOrCreatePlayerId() }),
+    headers,
+    body: JSON.stringify(params),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Could not save game results.');
@@ -544,12 +568,11 @@ export async function saveFriendsMatchResult(params: {
   durationSec: number;
   saveToken: string;
 }): Promise<{ saved: boolean; xpEarned: number; newLevel: number }> {
+  const headers = await getVerifiedAuthHeaders();
   const res = await fetch('/api/game/friends-save', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ ...params, uid: getOrCreatePlayerId() }),
+    headers,
+    body: JSON.stringify(params),
   });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || 'Could not save match score.');
@@ -725,10 +748,23 @@ export async function fetchAdminRecentSessions(): Promise<GameSessionRecord[]> {
 
 export async function toggleUserAdminRole(targetUser: UserProfile, makeAdmin: boolean): Promise<void> {
   try {
-    await updateDoc(doc(db, 'users', targetUser.uid), {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', targetUser.uid), {
       role: makeAdmin ? 'admin' : 'player',
       updatedAt: serverTimestamp(),
     });
+    const adminRef = doc(db, 'admins', targetUser.uid);
+    if (makeAdmin) {
+      batch.set(adminRef, {
+        uid: targetUser.uid,
+        email: '',
+        grantedAt: serverTimestamp(),
+        grantedBy: auth?.currentUser?.uid || 'admin',
+      });
+    } else {
+      batch.delete(adminRef);
+    }
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${targetUser.uid}`);
   }

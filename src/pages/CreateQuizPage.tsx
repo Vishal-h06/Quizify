@@ -122,11 +122,21 @@ function ToggleRow({
 export function CreateQuizPage() {
   const { quizId: routeQuizId } = useParams<{ quizId?: string }>();
   const navigate = useNavigate();
-  const { firebaseUser, profile } = useAuth();
+  const {
+    authReady,
+    firebaseUser,
+    profile,
+    isAdmin,
+    needsEmailVerification,
+    loginWithGoogle,
+    resendVerification,
+    reloadAuthUser,
+  } = useAuth();
   const { showToast } = useToast();
 
   const [activeTab, setActiveTab] = useState<EditorTab>('info');
   const [loading, setLoading] = useState(Boolean(routeQuizId));
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [savingMode, setSavingMode] = useState<'draft' | 'publish' | null>(null);
   const [categories, setCategories] = useState<Array<{ id: string; name: string }>>(() => [
     ...CATEGORY_PRESETS.map((c) => ({ id: c.id, name: c.name })),
@@ -182,6 +192,11 @@ export function CreateQuizPage() {
       setLoading(false);
       return;
     }
+    if (!authReady) return;
+    if (!firebaseUser?.emailVerified) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     fetchCustomQuizForEdit(routeQuizId)
@@ -189,6 +204,11 @@ export function CreateQuizPage() {
         if (!active) return;
         if (!loaded) {
           showToast('Quiz not found.', 'error');
+          navigate('/my-quizzes', { replace: true });
+          return;
+        }
+        if (loaded.quiz.creatorId !== firebaseUser.uid && !isAdmin) {
+          showToast('You do not have permission to edit this quiz.', 'error');
           navigate('/my-quizzes', { replace: true });
           return;
         }
@@ -225,7 +245,7 @@ export function CreateQuizPage() {
     return () => {
       active = false;
     };
-  }, [navigate, routeQuizId, showToast]);
+  }, [authReady, firebaseUser, isAdmin, navigate, routeQuizId, showToast]);
 
   const activeQuestion = questions[selectedQuestionIdx] || questions[0];
   const totalPoints = useMemo(
@@ -500,6 +520,11 @@ export function CreateQuizPage() {
   };
 
   const handleSave = async (targetStatus: CustomQuizStatus) => {
+    if (!firebaseUser?.emailVerified) {
+      showToast('Please sign in with a verified account before saving.', 'error');
+      navigate('/login');
+      return;
+    }
     const validationErr = validateForSave(targetStatus);
     if (validationErr) {
       showToast(validationErr, 'error');
@@ -578,11 +603,83 @@ export function CreateQuizPage() {
     setPreviewOpen(true);
   };
 
-  if (loading) {
+  if (!authReady || loading) {
     return (
       <div className="qm-card p-10 text-center space-y-3">
         <div className="w-9 h-9 mx-auto rounded-xl border-4 border-[#20BF78] border-t-transparent animate-spin" />
         <p className="font-display text-lg font-bold text-[var(--qm-heading)]">Loading Quiz Studio...</p>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || needsEmailVerification) {
+    return (
+      <div className="max-w-xl mx-auto qm-card p-7 sm:p-9 text-center space-y-5 my-6">
+        <Layers className="w-11 h-11 mx-auto text-[#20BF78]" />
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
+          {needsEmailVerification ? 'Verify Your Email to Create Quizzes' : 'Sign In to Create Your Own Quiz'}
+        </h1>
+        <p className="text-sm text-[var(--qm-secondary)]">
+          {needsEmailVerification
+            ? `Verify your email address (${firebaseUser?.email}) so we can save your quizzes securely.`
+            : 'Sign in with Google or email to save drafts, publish custom quizzes, and collect participant results.'}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2.5">
+          {!firebaseUser ? (
+            <>
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={async () => {
+                  setGoogleBusy(true);
+                  try {
+                    await loginWithGoogle();
+                    showToast('Signed in with Google!', 'success');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                  } finally {
+                    setGoogleBusy(false);
+                  }
+                }}
+                className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-sm cursor-pointer disabled:opacity-60"
+              >
+                {googleBusy ? 'Connecting...' : 'Continue with Google'}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
+              >
+                Email Sign In / Sign Up
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void resendVerification()
+                    .then(() => showToast('Verification email sent!', 'success'))
+                    .catch((e) => showToast(e instanceof Error ? e.message : 'Could not resend.', 'error'))
+                }
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-sm font-extrabold text-[var(--qm-heading)] cursor-pointer"
+              >
+                Resend Email
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void reloadAuthUser().then((ok) =>
+                    showToast(ok ? 'Email verified!' : 'Not verified yet — check your inbox.', ok ? 'success' : 'info'),
+                  )
+                }
+                className="qm-btn-tactile min-h-[44px] px-5 py-2 rounded-xl bg-[#20BF78] text-white text-sm font-extrabold cursor-pointer"
+              >
+                I Verified — Continue
+              </button>
+            </>
+          )}
+        </div>
       </div>
     );
   }

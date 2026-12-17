@@ -28,10 +28,11 @@ import type { CustomQuiz, CustomQuizAttempt, CustomQuizQuestion } from '../types
 export function TakeCustomQuizPage() {
   const { codeOrId } = useParams<{ codeOrId: string }>();
   const navigate = useNavigate();
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, needsEmailVerification, loginWithGoogle, resendVerification, reloadAuthUser } = useAuth();
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [quiz, setQuiz] = useState<CustomQuiz | null>(null);
   const [questions, setQuestions] = useState<CustomQuizQuestion[]>([]);
   const [myAttempts, setMyAttempts] = useState<CustomQuizAttempt[]>([]);
@@ -57,7 +58,9 @@ export function TakeCustomQuizPage() {
       setQuestions(loaded.questions);
 
       const [mine, board] = await Promise.all([
-        firebaseUser ? fetchMyAttemptsForQuiz(loaded.quiz.id, firebaseUser.uid) : Promise.resolve([]),
+        firebaseUser?.emailVerified
+          ? fetchMyAttemptsForQuiz(loaded.quiz.id, firebaseUser.uid)
+          : Promise.resolve([]),
         loaded.quiz.settings.enableLeaderboard
           ? fetchQuizLeaderboard(loaded.quiz.id)
           : Promise.resolve([]),
@@ -264,18 +267,81 @@ export function TakeCustomQuizPage() {
           )}
 
           <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={limitReached || isUnpublishedDraft || questions.length === 0}
-              onClick={() => {
-                setRunKey((k) => k + 1);
-                setStarted(true);
-              }}
-              className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-[#20BF78] text-white font-extrabold text-base hover:brightness-110 transition flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(0,0,0,0.3)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Play className="w-5 h-5 fill-current" />
-              {attemptsUsed > 0 ? 'Retake Quiz' : 'Start Quiz'}
-            </button>
+            {!firebaseUser ? (
+              <>
+                <button
+                  type="button"
+                  disabled={googleBusy || isUnpublishedDraft || questions.length === 0}
+                  onClick={async () => {
+                    setGoogleBusy(true);
+                    try {
+                      await loginWithGoogle();
+                      showToast('Signed in! Starting quiz...', 'success');
+                      setRunKey((k) => k + 1);
+                      setStarted(true);
+                    } catch (err) {
+                      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                    } finally {
+                      setGoogleBusy(false);
+                    }
+                  }}
+                  className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-base hover:brightness-95 transition flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(0,0,0,0.3)] cursor-pointer disabled:opacity-50"
+                >
+                  <Play className="w-5 h-5 fill-current" />
+                  {googleBusy ? 'Signing In...' : 'Sign In with Google to Start'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/login')}
+                  className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#20BF78] text-white font-extrabold text-base hover:brightness-110 transition cursor-pointer"
+                >
+                  Email Sign In
+                </button>
+              </>
+            ) : needsEmailVerification ? (
+              <div className="w-full rounded-2xl bg-[#FFE681] text-[#17150A] p-4 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs sm:text-sm font-extrabold">
+                  Verify your email ({firebaseUser.email}) to submit graded quiz answers.
+                </span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void resendVerification()
+                        .then(() => showToast('Verification email sent!', 'success'))
+                        .catch((e) => showToast(e instanceof Error ? e.message : 'Resend failed.', 'error'))
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-[#FFF8E7] text-[#17150A] border border-[#17150A] text-xs font-extrabold cursor-pointer"
+                  >
+                    Resend Email
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void reloadAuthUser().then((ok) =>
+                        showToast(ok ? 'Email verified!' : 'Still waiting for verification.', ok ? 'success' : 'info'),
+                      )
+                    }
+                    className="px-3.5 py-2 rounded-xl bg-[#07140F] text-white text-xs font-extrabold cursor-pointer"
+                  >
+                    Refresh
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                disabled={limitReached || isUnpublishedDraft || questions.length === 0}
+                onClick={() => {
+                  setRunKey((k) => k + 1);
+                  setStarted(true);
+                }}
+                className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-[#20BF78] text-white font-extrabold text-base hover:brightness-110 transition flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(0,0,0,0.3)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Play className="w-5 h-5 fill-current" />
+                {attemptsUsed > 0 ? 'Retake Quiz' : 'Start Quiz'}
+              </button>
+            )}
           </div>
         </div>
       </div>

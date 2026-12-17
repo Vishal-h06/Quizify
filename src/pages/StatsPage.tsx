@@ -17,8 +17,10 @@ import {
   Lock,
   CheckCircle2,
   TrendingUp,
+  LogIn,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { useToast } from '../contexts/ToastContext';
 import { fetchActiveCategories, fetchUserCategoryStats, fetchUserGameSessions } from '../services/gameService';
 import { BADGE_CATALOG, CATEGORY_PRESETS, formatDuration, xpProgress } from '../lib/constants';
 import { Avatar } from '../components/ui/Avatar';
@@ -40,7 +42,8 @@ const BADGE_ICON_MAP: Record<string, typeof Trophy> = {
 };
 
 export function StatsPage() {
-  const { firebaseUser, profile, guestName, guestAvatar } = useAuth();
+  const { firebaseUser, profile, isGuest, needsEmailVerification, guestName, guestAvatar, loginWithGoogle } = useAuth();
+  const { showToast } = useToast();
   const navigate = useNavigate();
 
   const [tab, setTab] = useState<'progress' | 'badges' | 'categories'>('progress');
@@ -48,6 +51,7 @@ export function StatsPage() {
   const [catStats, setCatStats] = useState<UserCategoryStats | null>(null);
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [loading, setLoading] = useState(true);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -58,7 +62,7 @@ export function StatsPage() {
         if (!active) return;
         setCategories(cats);
 
-        if (firebaseUser && profile) {
+        if (firebaseUser?.emailVerified && profile) {
           const [sess, stats] = await Promise.all([
             fetchUserGameSessions(firebaseUser.uid).catch(() => []),
             fetchUserCategoryStats(firebaseUser.uid).catch(() => null),
@@ -66,6 +70,9 @@ export function StatsPage() {
           if (!active) return;
           setSessions(sess);
           setCatStats(stats);
+        } else if (active) {
+          setSessions([]);
+          setCatStats(null);
         }
       } finally {
         if (active) setLoading(false);
@@ -130,6 +137,51 @@ export function StatsPage() {
           </p>
         </div>
       </div>
+
+      {(isGuest || needsEmailVerification) && (
+        <section className="qm-card p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-[#60A5FA]/70">
+          <div>
+            <h2 className="font-display text-lg font-bold text-[var(--qm-heading)]">
+              {needsEmailVerification ? 'Verify Email to Sync Match Stats' : 'Sign In to Save Permanent Stats & Badges'}
+            </h2>
+            <p className="text-xs sm:text-sm text-[var(--qm-secondary)] mt-0.5">
+              {needsEmailVerification
+                ? 'Verify your email address so QuizMaster can record your XP, streaks, and match history.'
+                : 'Guest practice games do not save permanently. Sign in with Google or email to unlock stats & badges.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            {isGuest && (
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={async () => {
+                  setGoogleBusy(true);
+                  try {
+                    await loginWithGoogle();
+                    showToast('Signed in with Google!', 'success');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                  } finally {
+                    setGoogleBusy(false);
+                  }
+                }}
+                className="qm-btn-tactile px-4 py-2 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                {googleBusy ? 'Connecting...' : 'Continue with Google'}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="qm-btn-tactile px-4 py-2 rounded-xl bg-[#20BF78] text-white font-extrabold text-xs cursor-pointer"
+            >
+              {needsEmailVerification ? 'Verify Account' : 'Email Sign In'}
+            </button>
+          </div>
+        </section>
+      )}
 
 
       {/* TOP PROFILE & STREAK SUMMARY CARD */}

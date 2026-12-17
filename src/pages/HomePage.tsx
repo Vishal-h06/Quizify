@@ -20,6 +20,9 @@ import {
   FileText,
   Globe,
   KeyRound,
+  LogIn,
+  MailCheck,
+  RefreshCw,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
@@ -46,7 +49,18 @@ import { Modal } from '../components/ui/Modal';
 import type { CategoryDoc, DailyAttemptRecord, GameMode, GlobalGameConfig, UserCategoryStats, UserProfile } from '../types/game';
 
 export function HomePage() {
-  const { firebaseUser, profile, guestName, guestAvatar, isAdmin } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    isGuest,
+    needsEmailVerification,
+    guestName,
+    guestAvatar,
+    isAdmin,
+    loginWithGoogle,
+    resendVerification,
+    reloadAuthUser,
+  } = useAuth();
   const { settings } = useTheme();
   const { showToast } = useToast();
   const navigate = useNavigate();
@@ -58,6 +72,7 @@ export function HomePage() {
   const [gameConfig, setGameConfig] = useState<GlobalGameConfig>(DEFAULT_GAME_CONFIG);
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const [pickerMode, setPickerMode] = useState<Exclude<GameMode, 'daily' | 'friends'> | null>(null);
   const [joinQuizCode, setJoinQuizCode] = useState('');
@@ -69,7 +84,7 @@ export function HomePage() {
       setCategories(cats);
       setGameConfig(cfg);
 
-      if (firebaseUser && profile) {
+      if (firebaseUser?.emailVerified && profile) {
         const [attempts, stats, friendDocs] = await Promise.all([
           fetchUserDailyAttempts(firebaseUser.uid).catch(() => []),
           fetchUserCategoryStats(firebaseUser.uid).catch(() => null),
@@ -78,6 +93,10 @@ export function HomePage() {
         setDailyAttempts(attempts);
         setUserStats(stats);
         setFriends(friendDocs);
+      } else {
+        setDailyAttempts([]);
+        setUserStats(null);
+        setFriends([]);
       }
     } catch (err) {
       console.error('Hub load error:', err);
@@ -89,10 +108,22 @@ export function HomePage() {
   useEffect(() => {
     loadHub();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [firebaseUser?.uid, profile?.gamesPlayed]);
+  }, [firebaseUser?.uid, firebaseUser?.emailVerified, profile?.gamesPlayed]);
 
-  const displayName = profile?.username || guestName || 'Trivia Player';
-  const avatarUrl = profile?.avatarUrl || guestAvatar;
+  const handleQuickGoogleSignIn = async () => {
+    setGoogleBusy(true);
+    try {
+      await loginWithGoogle();
+      showToast('Signed in with Google!', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
+
+  const displayName = profile?.username || firebaseUser?.displayName || guestName || 'Trivia Player';
+  const avatarUrl = profile?.avatarUrl || firebaseUser?.photoURL || guestAvatar;
   const level = profile?.level ?? 1;
   const xp = profile?.xp ?? 0;
   const streak = profile?.currentStreak ?? 0;
@@ -221,6 +252,75 @@ export function HomePage() {
           </div>
         </div>
       </header>
+
+      {/* GUEST SIGN-IN OR VERIFICATION BANNER */}
+      {isGuest ? (
+        <section className="qm-card p-4 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-[#60A5FA]/70">
+          <div className="space-y-0.5">
+            <p className="font-display text-base sm:text-lg font-bold text-[var(--qm-heading)]">
+              Playing in Guest Practice Mode
+            </p>
+            <p className="text-xs sm:text-sm text-[var(--qm-secondary)]">
+              Sign in with Google or email to save XP, build streaks, climb leaderboards, and create custom quizzes.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={googleBusy}
+              onClick={() => void handleQuickGoogleSignIn()}
+              className="qm-btn-tactile min-h-[42px] px-4 py-2 rounded-xl bg-[#FFFFFF] text-[#07140F] border-[#E8E4D5] font-extrabold text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+            >
+              <LogIn className="w-4 h-4" />
+              {googleBusy ? 'Connecting...' : 'Continue with Google'}
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/login')}
+              className="min-h-[42px] px-4 py-2 rounded-xl bg-[#20BF78] text-white border border-[var(--qm-border)] font-extrabold text-xs sm:text-sm hover:brightness-110 transition cursor-pointer"
+            >
+              Email Sign In / Sign Up
+            </button>
+          </div>
+        </section>
+      ) : needsEmailVerification ? (
+        <section className="qm-card p-4 sm:px-5 bg-[#FFE681] text-[#17150A] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <MailCheck className="w-5 h-5 shrink-0 mt-0.5 text-[#17150A]" />
+            <div>
+              <p className="font-display text-base font-bold text-[#17150A]">Verify your email to save progress</p>
+              <p className="text-xs text-[#51451C] font-semibold">
+                Check {firebaseUser?.email} for a verification link, then click Refresh Status.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() =>
+                void resendVerification()
+                  .then(() => showToast('Verification email sent!', 'success'))
+                  .catch((e) => showToast(e instanceof Error ? e.message : 'Could not resend email.', 'error'))
+              }
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#FFF8E7] text-[#17150A] border border-[#17150A] text-xs font-extrabold cursor-pointer"
+            >
+              Resend Email
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void reloadAuthUser().then((ok) =>
+                  showToast(ok ? 'Email verified! Welcome to QuizMaster.' : 'Not verified yet — please click the link in your email.', ok ? 'success' : 'info'),
+                )
+              }
+              className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[#07140F] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              Refresh Status
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {/* CREATE YOUR OWN QUIZ STUDIO BAR */}
       <section className="qm-card p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">

@@ -182,16 +182,22 @@ export function QuizRunner({
     [deck, previewQuestionsWithKeys, quiz.passingPercentage, quiz.settings],
   );
 
+  const answersRef = useRef(answers);
+  answersRef.current = answers;
+  const currentIdxRef = useRef(currentIdx);
+  currentIdxRef.current = currentIdx;
+
   const handleSubmit = useCallback(
     async (autoReason?: string) => {
       if (submittedRef.current || submitting) return;
       submittedRef.current = true;
       setSubmitting(true);
 
+      const finalAnswers = answersRef.current;
       const durationSec = Math.max(1, Math.round((Date.now() - startedAtRef.current) / 1000));
       try {
         if (isPreview) {
-          const previewRes = gradePreviewLocally(answers, durationSec);
+          const previewRes = gradePreviewLocally(finalAnswers, durationSec);
           setResult(previewRes);
           if (autoReason) showToast(autoReason, 'info');
           return;
@@ -199,7 +205,7 @@ export function QuizRunner({
 
         const serverRes = await submitCustomQuizAttempt({
           quizId: quiz.id,
-          answers,
+          answers: finalAnswers,
           durationSec,
         });
         setResult(serverRes);
@@ -216,39 +222,43 @@ export function QuizRunner({
         setSubmitting(false);
       }
     },
-    [answers, gradePreviewLocally, isPreview, onSubmitted, quiz.id, showToast, submitting],
+    [gradePreviewLocally, isPreview, onSubmitted, quiz.id, showToast, submitting],
   );
 
-  // Reset per-question timer when advancing questions
+  const handleSubmitRef = useRef(handleSubmit);
+  handleSubmitRef.current = handleSubmit;
+
+  // Reset per-question timer when navigating questions
   useEffect(() => {
     if (timerEnabled && timerMode === 'per_question' && !result) {
       setTimeLeft(initialTime);
     }
   }, [currentIdx, initialTime, result, timerEnabled, timerMode]);
 
-  // Countdown tick
+  // Pure countdown tick (does not reset when user selects answers)
   useEffect(() => {
     if (!timerEnabled || result || submitting || totalQuestions === 0) return;
     const interval = window.setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          if (timerMode === 'per_question') {
-            if (currentIdx + 1 < totalQuestions) {
-              setCurrentIdx((idx) => idx + 1);
-            } else {
-              void handleSubmit('Time is up — quiz submitted automatically.');
-            }
-          } else {
-            void handleSubmit('Time is up — quiz submitted automatically.');
-          }
-          return 0;
-        }
-        return prev - 1;
-      });
+      setTimeLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(interval);
-  }, [currentIdx, handleSubmit, result, submitting, timerEnabled, timerMode, totalQuestions]);
+  }, [result, submitting, timerEnabled, totalQuestions]);
+
+  // Handle zero countdown outside setTimeLeft updater
+  useEffect(() => {
+    if (!timerEnabled || result || submitting || totalQuestions === 0 || timeLeft !== 0) return;
+    if (timerMode === 'per_question') {
+      const idx = currentIdxRef.current;
+      if (idx + 1 < totalQuestions) {
+        setTimeLeft(initialTime);
+        setCurrentIdx(idx + 1);
+      } else {
+        void handleSubmitRef.current('Time is up — quiz submitted automatically.');
+      }
+    } else {
+      void handleSubmitRef.current('Time is up — quiz submitted automatically.');
+    }
+  }, [initialTime, result, submitting, timeLeft, timerEnabled, timerMode, totalQuestions]);
 
   const toggleOption = (originalOptionIndex: number) => {
     if (!currentItem || result || submitting) return;

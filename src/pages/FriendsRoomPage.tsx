@@ -19,7 +19,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
 import { saveFriendsMatchResult } from '../services/gameService';
-import { CATEGORY_PRESETS, TROPHY_EMBLEM_URL } from '../lib/constants';
+import { CATEGORY_PRESETS, sanitizeImageUrl, TROPHY_EMBLEM_URL } from '../lib/constants';
 import { playTone } from '../lib/audio';
 import { Avatar } from '../components/ui/Avatar';
 import type { LiveRoomState } from '../types/game';
@@ -50,6 +50,24 @@ export function FriendsRoomPage() {
 
   const displayName = profile?.username || guestName || 'Player';
   const avatarUrl = profile?.avatarUrl || guestAvatar;
+  const verifiedUid = firebaseUser?.emailVerified ? firebaseUser.uid : null;
+
+  const liveAuthRef = useRef({
+    verifiedUid,
+    displayName,
+    avatarUrl,
+    soundEnabled: settings.soundEnabled,
+    vibrationEnabled: settings.vibrationEnabled,
+    refreshProfile,
+  });
+  liveAuthRef.current = {
+    verifiedUid,
+    displayName,
+    avatarUrl,
+    soundEnabled: settings.soundEnabled,
+    vibrationEnabled: settings.vibrationEnabled,
+    refreshProfile,
+  };
 
   useEffect(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -67,6 +85,8 @@ export function FriendsRoomPage() {
     ws.onmessage = async (event) => {
       try {
         const msg = JSON.parse(event.data);
+        const current = liveAuthRef.current;
+
         if (msg.type === 'connected') {
           setClientId(msg.clientId);
           if (urlCode) {
@@ -74,9 +94,9 @@ export function FriendsRoomPage() {
               JSON.stringify({
                 type: 'room:join',
                 code: urlCode.toUpperCase(),
-                username: displayName,
-                avatarUrl,
-                uid: firebaseUser?.uid || null,
+                username: current.displayName,
+                avatarUrl: current.avatarUrl,
+                uid: current.verifiedUid,
               }),
             );
           }
@@ -93,19 +113,21 @@ export function FriendsRoomPage() {
           setSelectedChoice(null);
           savedOnceRef.current = false;
           setSavedScore(false);
-          playTone('click', settings.soundEnabled, settings.vibrationEnabled);
+          playTone('click', current.soundEnabled, current.vibrationEnabled);
         } else if (msg.type === 'room:reveal') {
-          playTone('correct', settings.soundEnabled, settings.vibrationEnabled);
+          playTone('correct', current.soundEnabled, current.vibrationEnabled);
         } else if (msg.type === 'room:finished') {
-          playTone('finish', settings.soundEnabled, settings.vibrationEnabled);
+          playTone('finish', current.soundEnabled, current.vibrationEnabled);
           // Persist verified multiplayer result to Firestore
           if (
             msg.saveToken &&
-            firebaseUser &&
+            current.verifiedUid &&
             !savedOnceRef.current
           ) {
             savedOnceRef.current = true;
-            const me = (msg.room.players || []).find((p: { uid: string | null }) => p.uid === firebaseUser.uid);
+            const me = (msg.room.players || []).find(
+              (p: { uid: string | null }) => p.uid === current.verifiedUid,
+            );
             if (me) {
               try {
                 await saveFriendsMatchResult({
@@ -119,7 +141,7 @@ export function FriendsRoomPage() {
                   saveToken: msg.saveToken,
                 });
                 setSavedScore(true);
-                await refreshProfile();
+                await current.refreshProfile();
                 showToast('Multiplayer match saved to your stats & leaderboard!', 'success');
               } catch {
                 // ignore save error silently if offline
@@ -163,7 +185,7 @@ export function FriendsRoomPage() {
       type: 'room:create',
       username: displayName,
       avatarUrl,
-      uid: firebaseUser?.uid || null,
+      uid: verifiedUid,
       categoryId: hostCategory,
       questionCount: hostRounds,
       secondsPerQuestion: hostSeconds,
@@ -182,7 +204,7 @@ export function FriendsRoomPage() {
       code: clean,
       username: displayName,
       avatarUrl,
-      uid: firebaseUser?.uid || null,
+      uid: verifiedUid,
     });
   };
 
@@ -553,6 +575,17 @@ export function FriendsRoomPage() {
         <div className="lg:col-span-8 qm-card p-5 sm:p-7 space-y-5">
           {room.question && (
             <>
+              {sanitizeImageUrl(room.question.imageUrl) && (
+                <div className="rounded-2xl overflow-hidden border-2 border-[var(--qm-border-subtle)] max-h-56 bg-black/20 flex items-center justify-center">
+                  <img
+                    src={sanitizeImageUrl(room.question.imageUrl)}
+                    alt="Question clue"
+                    referrerPolicy="no-referrer"
+                    className="w-full max-h-56 object-cover"
+                  />
+                </div>
+              )}
+
               <h2 className="font-display text-xl sm:text-2xl font-bold leading-snug text-[var(--qm-heading)]">
                 {room.question.text}
               </h2>

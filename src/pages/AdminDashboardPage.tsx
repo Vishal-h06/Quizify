@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   ShieldCheck,
   Database,
@@ -14,6 +15,7 @@ import {
   BarChart3,
   CheckCircle2,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
 import {
   deleteCategoryAdmin,
@@ -45,11 +47,14 @@ import type {
 type AdminTab = 'overview' | 'questions' | 'categories' | 'timers' | 'users';
 
 export function AdminDashboardPage() {
+  const navigate = useNavigate();
+  const { authReady, firebaseUser, isAdmin, loginWithGoogle } = useAuth();
   const { showToast } = useToast();
 
   const [tab, setTab] = useState<AdminTab>('overview');
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   const [categories, setCategories] = useState<CategoryDoc[]>([]);
   const [questions, setQuestions] = useState<AdminQuestionWithKey[]>([]);
@@ -90,6 +95,10 @@ export function AdminDashboardPage() {
   const [savingCat, setSavingCat] = useState(false);
 
   const loadAll = useCallback(async () => {
+    if (!authReady || !isAdmin) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const [cats, qs, us, sess, cfg] = await Promise.all([
@@ -109,10 +118,10 @@ export function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [showToast]);
+  }, [authReady, isAdmin, showToast]);
 
   useEffect(() => {
-    loadAll();
+    void loadAll();
   }, [loadAll]);
 
   const filteredQuestions = useMemo(() => {
@@ -298,6 +307,57 @@ export function AdminDashboardPage() {
       setSavingConfig(false);
     }
   };
+
+  if (!authReady) {
+    return (
+      <div className="qm-card p-10 text-center space-y-3">
+        <div className="w-9 h-9 mx-auto rounded-xl border-4 border-[#20BF78] border-t-transparent animate-spin" />
+        <p className="font-display text-lg font-bold text-[var(--qm-heading)]">Checking admin permissions...</p>
+      </div>
+    );
+  }
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-lg mx-auto qm-card p-8 text-center space-y-4 my-8">
+        <ShieldCheck className="w-11 h-11 mx-auto text-[#FFE681]" />
+        <h1 className="font-display text-2xl font-extrabold text-[var(--qm-heading)]">Admin Access Required</h1>
+        <p className="text-sm text-[var(--qm-secondary)]">
+          {firebaseUser
+            ? 'Your current account does not have administrator privileges.'
+            : 'Please sign in with an authorized administrator account to manage questions and categories.'}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2.5">
+          {!firebaseUser && (
+            <button
+              type="button"
+              disabled={googleBusy}
+              onClick={async () => {
+                setGoogleBusy(true);
+                try {
+                  await loginWithGoogle();
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                } finally {
+                  setGoogleBusy(false);
+                }
+              }}
+              className="qm-btn-tactile px-5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-sm cursor-pointer disabled:opacity-60"
+            >
+              {googleBusy ? 'Connecting...' : 'Sign In with Google'}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate(firebaseUser ? '/' : '/login')}
+            className="qm-btn-tactile px-5 py-2.5 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
+          >
+            {firebaseUser ? 'Back to Play Hub' : 'Go to Sign In'}
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">
@@ -592,9 +652,13 @@ export function AdminDashboardPage() {
                       <button
                         type="button"
                         onClick={async () => {
-                          await deleteCategoryAdmin(c.id);
-                          showToast('Category deleted.', 'info');
-                          await loadAll();
+                          try {
+                            await deleteCategoryAdmin(c.id);
+                            showToast('Category deleted.', 'info');
+                            await loadAll();
+                          } catch (err) {
+                            showToast(err instanceof Error ? err.message : 'Could not delete category.', 'error');
+                          }
                         }}
                         className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#2B1219] text-[#FDA4AF] border border-[#FB7185] text-xs font-bold"
                       >
@@ -673,9 +737,13 @@ export function AdminDashboardPage() {
                     <button
                       type="button"
                       onClick={async () => {
-                        await toggleUserAdminRole(u, u.role !== 'admin');
-                        showToast(`Updated ${u.username}'s role.`, 'success');
-                        await loadAll();
+                        try {
+                          await toggleUserAdminRole(u, u.role !== 'admin');
+                          showToast(`Updated ${u.username}'s role.`, 'success');
+                          await loadAll();
+                        } catch (err) {
+                          showToast(err instanceof Error ? err.message : 'Could not update role.', 'error');
+                        }
                       }}
                       className="min-h-[38px] px-3.5 py-1.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] text-xs font-bold"
                     >

@@ -13,7 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getDownloadURL, ref, uploadBytes } from 'firebase/storage';
-import { db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
+import { auth, db, handleFirestoreError, OperationType, storage } from '../lib/firebase';
 import { getOrCreatePlayerId, getStoredPlayerName } from '../lib/playerIdentity';
 import { sanitizeImageUrl } from '../lib/constants';
 import type {
@@ -118,7 +118,7 @@ export async function uploadCustomQuizImage(
   file: File,
   folder: 'quiz-covers' | 'quiz-questions',
 ): Promise<string> {
-  const uid = getOrCreatePlayerId();
+  const uid = auth?.currentUser?.uid || getOrCreatePlayerId();
   const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
   if (!allowed.includes(file.type)) {
     throw new Error('Please upload a PNG, JPG, WebP, or GIF image.');
@@ -154,7 +154,7 @@ export interface SaveCustomQuizInput {
 }
 
 export async function saveCustomQuiz(input: SaveCustomQuizInput): Promise<{ quizId: string; shareCode: string }> {
-  const uid = input.creatorId || getOrCreatePlayerId();
+  const uid = auth?.currentUser?.uid || input.creatorId || getOrCreatePlayerId();
 
   const isUpdate = Boolean(input.quizId);
   const quizId =
@@ -345,14 +345,13 @@ export async function fetchAllCustomQuizzesAdmin(): Promise<CustomQuiz[]> {
 export async function fetchPublicPublishedQuizzes(max = 12): Promise<CustomQuiz[]> {
   const path = 'customQuizzes';
   try {
-    const q = query(
-      collection(db, path),
-      where('status', '==', 'published'),
-      where('visibility', '==', 'public'),
-      limit(max),
-    );
+    // Single-field filter avoids composite index requirements
+    const q = query(collection(db, path), where('status', '==', 'published'), limit(120));
     const snap = await getDocs(q);
-    return sortByUpdatedDesc(snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuiz, 'id'>) })));
+    const items = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuiz, 'id'>) }))
+      .filter((quiz) => quiz.visibility === 'public');
+    return sortByUpdatedDesc(items).slice(0, max);
   } catch {
     return [];
   }
@@ -407,23 +406,39 @@ export async function fetchPublishedQuizForPlay(
   if (!clean) return null;
   try {
     let quiz: CustomQuiz | null = null;
-    // Try lookup by shareCode first (normalized uppercase)
     const upperCode = clean.toUpperCase();
-    const codeQuery = query(
-      collection(db, 'customQuizzes'),
-      where('status', '==', 'published'),
-      where('shareCode', '==', upperCode),
-      limit(1),
-    );
-    const codeSnap = await getDocs(codeQuery);
-    if (!codeSnap.empty) {
-      const first = codeSnap.docs[0];
-      quiz = { id: first.id, ...(first.data() as Omit<CustomQuiz, 'id'>) };
-    } else if (/^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
+
+    // Direct doc ID lookup first if ID format looks like a Firestore quizId
+    if (/^[a-zA-Z0-9_-]{8,128}$/.test(clean) && !upperCode.startsWith('QM-')) {
       const byIdSnap = await getDoc(doc(db, 'customQuizzes', clean));
       if (byIdSnap.exists()) {
         const data = byIdSnap.data() as Omit<CustomQuiz, 'id'>;
-        if (data.status === 'published' || data.creatorId === getOrCreatePlayerId()) {
+        const currentUid = auth?.currentUser?.uid || getOrCreatePlayerId();
+        if (data.status === 'published' || data.creatorId === currentUid) {
+          quiz = { id: byIdSnap.id, ...data };
+        }
+      }
+    }
+
+    // Single-field published query + shareCode / id match (avoids composite index)
+    if (!quiz) {
+      const pubQuery = query(collection(db, 'customQuizzes'), where('status', '==', 'published'), limit(250));
+      const pubSnap = await getDocs(pubQuery);
+      const matched = pubSnap.docs.find((d) => {
+        const data = d.data() as Omit<CustomQuiz, 'id'>;
+        return String(data.shareCode || '').toUpperCase() === upperCode || d.id === clean;
+      });
+      if (matched) {
+        quiz = { id: matched.id, ...(matched.data() as Omit<CustomQuiz, 'id'>) };
+      }
+    }
+
+    if (!quiz && /^[a-zA-Z0-9_-]{1,128}$/.test(clean)) {
+      const byIdSnap = await getDoc(doc(db, 'customQuizzes', clean));
+      if (byIdSnap.exists()) {
+        const data = byIdSnap.data() as Omit<CustomQuiz, 'id'>;
+        const currentUid = auth?.currentUser?.uid || getOrCreatePlayerId();
+        if (data.status === 'published' || data.creatorId === currentUid) {
           quiz = { id: byIdSnap.id, ...data };
         }
       }
@@ -475,7 +490,7 @@ export async function duplicateCustomQuiz(
   sourceQuizId: string,
   creatorName: string,
 ): Promise<{ quizId: string; shareCode: string }> {
-  const uid = getOrCreatePlayerId();
+  const uid = auth?.currentUser?.uid || getOrCreatePlayerId();
   const loaded = await fetchCustomQuizForEdit(sourceQuizId);
   if (!loaded) throw new Error('Quiz not found.');
 
@@ -538,15 +553,24 @@ export async function submitCustomQuizAttempt(params: {
   participantName?: string;
   participantAvatar?: string;
 }): Promise<CustomQuizSubmitResponse> {
+  const user = auth?.currentUser;
+  if (!user) {
+    throw new Error('Please sign in with Google or your account before submitting this quiz.');
+  }
+  if (!user.emailVerified) {
+    throw new Error('Please verify your email address before submitting answers.');
+  }
+  const token = await user.getIdToken();
+
   const res = await fetch('/api/custom-quizzes/submit', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify({
       ...params,
-      uid: getOrCreatePlayerId(),
-      participantName: params.participantName || getStoredPlayerName(),
+      participantName: params.participantName || user.displayName || getStoredPlayerName(),
     }),
   });
   const data = await res.json();
@@ -558,15 +582,12 @@ export async function submitCustomQuizAttempt(params: {
 
 export async function fetchMyAttemptsForQuiz(quizId: string, uid: string): Promise<CustomQuizAttempt[]> {
   try {
-    const q = query(
-      collection(db, 'customQuizAttempts'),
-      where('quizId', '==', quizId),
-      where('uid', '==', uid),
-      limit(100),
-    );
+    // Single-field query satisfies owner rules and avoids composite index
+    const q = query(collection(db, 'customQuizAttempts'), where('uid', '==', uid), limit(200));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuizAttempt, 'id'>) }))
+      .filter((a) => a.quizId === quizId)
       .sort((a, b) => {
         const ta = (a.completedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
         const tb = (b.completedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
@@ -579,14 +600,16 @@ export async function fetchMyAttemptsForQuiz(quizId: string, uid: string): Promi
 
 export async function fetchQuizLeaderboard(quizId: string): Promise<CustomQuizAttempt[]> {
   try {
+    // Single-field query satisfies leaderboardEnabled security rule without requiring composite index
     const q = query(
       collection(db, 'customQuizAttempts'),
-      where('quizId', '==', quizId),
       where('leaderboardEnabled', '==', true),
-      limit(100),
+      limit(300),
     );
     const snap = await getDocs(q);
-    const rows = snap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuizAttempt, 'id'>) }));
+    const rows = snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuizAttempt, 'id'>) }))
+      .filter((a) => a.quizId === quizId);
     // Keep best score per participant
     const bestByUid = new Map<string, CustomQuizAttempt>();
     for (const row of rows) {
@@ -614,17 +637,14 @@ export async function fetchQuizAttemptsForAnalytics(
 ): Promise<CustomQuizAttempt[]> {
   const path = 'customQuizAttempts';
   try {
+    // Single-field query avoids composite index on (quizId, creatorId)
     const q = isAdmin
       ? query(collection(db, path), where('quizId', '==', quizId), limit(500))
-      : query(
-          collection(db, path),
-          where('quizId', '==', quizId),
-          where('creatorId', '==', creatorId),
-          limit(500),
-        );
+      : query(collection(db, path), where('creatorId', '==', creatorId), limit(500));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<CustomQuizAttempt, 'id'>) }))
+      .filter((a) => a.quizId === quizId)
       .sort((a, b) => {
         const ta = (a.completedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;
         const tb = (b.completedAt as { toMillis?: () => number })?.toMillis?.() ?? 0;

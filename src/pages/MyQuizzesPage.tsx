@@ -9,6 +9,8 @@ import {
   Globe,
   KeyRound,
   Lock,
+  LogIn,
+  PenSquare,
   Plus,
   Rocket,
   Search,
@@ -39,7 +41,16 @@ type StatusTab = 'all' | 'draft' | 'published';
 export function MyQuizzesPage() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { firebaseUser, profile, isAdmin } = useAuth();
+  const {
+    authReady,
+    firebaseUser,
+    profile,
+    isAdmin,
+    needsEmailVerification,
+    loginWithGoogle,
+    resendVerification,
+    reloadAuthUser,
+  } = useAuth();
   const { showToast } = useToast();
 
   const initialTabParam = searchParams.get('tab');
@@ -53,6 +64,7 @@ export function MyQuizzesPage() {
   const [adminScope, setAdminScope] = useState<'mine' | 'all'>('mine');
   const [quizzes, setQuizzes] = useState<CustomQuiz[]>([]);
   const [loading, setLoading] = useState(true);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -70,19 +82,25 @@ export function MyQuizzesPage() {
   const [previewKey, setPreviewKey] = useState(0);
 
   const loadQuizzes = useCallback(async () => {
+    if (!authReady) return;
+    if (!firebaseUser?.emailVerified) {
+      setQuizzes([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     try {
       const list =
         isAdmin && adminScope === 'all'
           ? await fetchAllCustomQuizzesAdmin()
-          : await fetchCreatorQuizzes(firebaseUser?.uid || '');
+          : await fetchCreatorQuizzes(firebaseUser.uid);
       setQuizzes(list);
     } catch {
       showToast('Could not load your quizzes.', 'error');
     } finally {
       setLoading(false);
     }
-  }, [adminScope, firebaseUser, isAdmin, showToast]);
+  }, [adminScope, authReady, firebaseUser, isAdmin, showToast]);
 
   useEffect(() => {
     void loadQuizzes();
@@ -213,6 +231,108 @@ export function MyQuizzesPage() {
           onRetake={() => setPreviewKey((k) => k + 1)}
           canRetake
         />
+      </div>
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div className="qm-card p-10 text-center space-y-3">
+        <div className="w-9 h-9 mx-auto rounded-xl border-4 border-[#20BF78] border-t-transparent animate-spin" />
+        <p className="font-display text-lg font-bold text-[var(--qm-heading)]">Checking session...</p>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || needsEmailVerification) {
+    return (
+      <div className="max-w-xl mx-auto qm-card p-7 sm:p-9 text-center space-y-5 my-6">
+        <PenSquare className="w-11 h-11 mx-auto text-[#20BF78]" />
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-[var(--qm-heading)]">
+          {needsEmailVerification ? 'Verify Your Email to Access Studio' : 'Sign In to Build & Manage Quizzes'}
+        </h1>
+        <p className="text-sm text-[var(--qm-secondary)]">
+          {needsEmailVerification
+            ? `Open the verification link sent to ${firebaseUser?.email} so you can create, publish, and analyze custom quizzes.`
+            : 'Sign in with Google or email to create unlimited quizzes, save drafts, and track participant analytics.'}
+        </p>
+
+        <div className="flex flex-wrap justify-center gap-2.5">
+          {!firebaseUser ? (
+            <>
+              <button
+                type="button"
+                disabled={googleBusy}
+                onClick={async () => {
+                  setGoogleBusy(true);
+                  try {
+                    await loginWithGoogle();
+                    showToast('Signed in with Google!', 'success');
+                  } catch (err) {
+                    showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                  } finally {
+                    setGoogleBusy(false);
+                  }
+                }}
+                className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              >
+                <LogIn className="w-4 h-4" />
+                {googleBusy ? 'Connecting...' : 'Continue with Google'}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="qm-btn-tactile min-h-[46px] px-5 py-2.5 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm cursor-pointer"
+              >
+                Email Sign In / Sign Up
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  void resendVerification()
+                    .then(() => showToast('Verification email sent!', 'success'))
+                    .catch((e) => showToast(e instanceof Error ? e.message : 'Could not resend.', 'error'))
+                }
+                className="min-h-[44px] px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-sm font-extrabold text-[var(--qm-heading)] cursor-pointer"
+              >
+                Resend Email
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  void reloadAuthUser().then((ok) =>
+                    showToast(ok ? 'Email verified!' : 'Not verified yet — check your inbox.', ok ? 'success' : 'info'),
+                  )
+                }
+                className="qm-btn-tactile min-h-[44px] px-5 py-2 rounded-xl bg-[#20BF78] text-white text-sm font-extrabold cursor-pointer"
+              >
+                I Verified — Continue
+              </button>
+            </>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleJoinByCode}
+          className="pt-4 border-t border-[var(--qm-border-subtle)] flex items-center justify-center gap-2"
+        >
+          <input
+            type="text"
+            value={joinCodeInput}
+            onChange={(e) => setJoinCodeInput(e.target.value)}
+            placeholder="Have a Quiz Code?"
+            className="w-44 px-3.5 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] text-xs font-bold text-[var(--qm-heading)] placeholder:text-[var(--qm-muted)] uppercase"
+          />
+          <button
+            type="submit"
+            className="px-4 py-2 rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-xs font-extrabold text-[var(--qm-heading)] cursor-pointer"
+          >
+            Open
+          </button>
+        </form>
       </div>
     );
   }

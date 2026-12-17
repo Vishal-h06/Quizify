@@ -32,17 +32,22 @@ function formatAttemptDate(ts: unknown): string {
 export function QuizAnalyticsPage() {
   const { quizId } = useParams<{ quizId: string }>();
   const navigate = useNavigate();
-  const { isAdmin } = useAuth();
+  const { authReady, firebaseUser, needsEmailVerification, isAdmin, loginWithGoogle } = useAuth();
   const { showToast } = useToast();
 
   const [loading, setLoading] = useState(true);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [quiz, setQuiz] = useState<CustomQuiz | null>(null);
   const [questions, setQuestions] = useState<CustomQuizQuestionWithKey[]>([]);
   const [attempts, setAttempts] = useState<CustomQuizAttempt[]>([]);
   const [shareOpen, setShareOpen] = useState(false);
 
   useEffect(() => {
-    if (!quizId) return;
+    if (!quizId || !authReady) return;
+    if (!firebaseUser?.emailVerified) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     setLoading(true);
     fetchCustomQuizForEdit(quizId)
@@ -50,6 +55,11 @@ export function QuizAnalyticsPage() {
         if (!active) return;
         if (!loaded) {
           showToast('Quiz not found.', 'error');
+          navigate('/my-quizzes', { replace: true });
+          return;
+        }
+        if (loaded.quiz.creatorId !== firebaseUser.uid && !isAdmin) {
+          showToast('You do not have permission to view analytics for this quiz.', 'error');
           navigate('/my-quizzes', { replace: true });
           return;
         }
@@ -67,7 +77,7 @@ export function QuizAnalyticsPage() {
     return () => {
       active = false;
     };
-  }, [isAdmin, navigate, quizId, showToast]);
+  }, [authReady, firebaseUser, isAdmin, navigate, quizId, showToast]);
 
   const metrics = useMemo(() => {
     const totalAttempts = attempts.length;
@@ -162,11 +172,52 @@ export function QuizAnalyticsPage() {
     showToast('Results exported as CSV!', 'success');
   };
 
-  if (loading) {
+  if (!authReady || loading) {
     return (
       <div className="qm-card p-10 text-center space-y-3">
         <div className="w-9 h-9 mx-auto rounded-xl border-4 border-[#20BF78] border-t-transparent animate-spin" />
         <p className="font-display text-lg font-bold text-[var(--qm-heading)]">Loading Analytics...</p>
+      </div>
+    );
+  }
+
+  if (!firebaseUser || needsEmailVerification) {
+    return (
+      <div className="max-w-xl mx-auto qm-card p-8 text-center space-y-4 my-6">
+        <BarChart3 className="w-10 h-10 mx-auto text-[#20BF78]" />
+        <h1 className="font-display text-2xl font-extrabold text-[var(--qm-heading)]">
+          Sign In to View Quiz Results
+        </h1>
+        <p className="text-sm text-[var(--qm-secondary)]">
+          Quiz results and CSV exports are restricted to verified quiz creators and administrators.
+        </p>
+        <div className="flex flex-wrap justify-center gap-2.5">
+          {!firebaseUser && (
+            <button
+              type="button"
+              disabled={googleBusy}
+              onClick={async () => {
+                setGoogleBusy(true);
+                try {
+                  await loginWithGoogle();
+                } catch (err) {
+                  showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+                } finally {
+                  setGoogleBusy(false);
+                }
+              }}
+              className="qm-btn-tactile px-5 py-2.5 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-sm cursor-pointer disabled:opacity-60"
+            >
+              {googleBusy ? 'Connecting...' : 'Continue with Google'}
+            </button>
+          )}
+          <Link
+            to="/login"
+            className="qm-btn-tactile px-5 py-2.5 rounded-xl bg-[#20BF78] text-white font-extrabold text-sm"
+          >
+            Go to Sign In
+          </Link>
+        </div>
       </div>
     );
   }

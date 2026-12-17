@@ -15,10 +15,15 @@ import { CreateQuizPage } from './pages/CreateQuizPage';
 import { MyQuizzesPage } from './pages/MyQuizzesPage';
 import { TakeCustomQuizPage } from './pages/TakeCustomQuizPage';
 import { QuizAnalyticsPage } from './pages/QuizAnalyticsPage';
+import { AuthPage } from './pages/AuthPage';
 
 function AppRoutes() {
   return (
     <Routes>
+      {/* Auth Routes */}
+      <Route path="/login" element={<AuthPage initialMode="login" />} />
+      <Route path="/signup" element={<AuthPage initialMode="signup" />} />
+
       {/* Main Dashboard Landing Page & App Shell Routes */}
       <Route
         path="/"

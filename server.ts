@@ -5,6 +5,8 @@ import http from 'http';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
+import { getApps, initializeApp } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
 import { DEFAULT_CATEGORIES, TRIVIA_VAULT, type VaultQuestion } from './server/triviaVault.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -20,6 +22,53 @@ const PROJECT_ID: string = firebaseConfig.projectId || '';
 const DATABASE_ID: string = firebaseConfig.firestoreDatabaseId || '(default)';
 
 const MATCH_HMAC_KEY = process.env.QUIZMASTER_MATCH_SECRET || crypto.randomBytes(32).toString('hex');
+
+const adminAuthApp =
+  PROJECT_ID && PROJECT_ID !== 'remixed-project-id'
+    ? getApps().length
+      ? getApps()[0]
+      : initializeApp({ projectId: PROJECT_ID })
+    : null;
+
+interface VerifiedCaller {
+  uid: string;
+  email: string;
+  idToken: string;
+}
+
+async function requireVerifiedUser(req: express.Request, res: express.Response): Promise<VerifiedCaller | null> {
+  if (!adminAuthApp) {
+    res.status(503).json({ error: 'Authentication service is not configured.' });
+    return null;
+  }
+  const authHeader = req.headers.authorization || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  if (!match || !match[1]) {
+    res.status(401).json({ error: 'Sign in required to save progress or submit quizzes.' });
+    return null;
+  }
+  const idToken = match[1].trim();
+  try {
+    const decoded = await getAuth(adminAuthApp).verifyIdToken(idToken);
+    if (!decoded?.uid || !isValidId(decoded.uid)) {
+      res.status(401).json({ error: 'Invalid authentication token.' });
+      return null;
+    }
+    if (!decoded.email_verified) {
+      res.status(403).json({ error: 'Please verify your email address before continuing.' });
+      return null;
+    }
+    return {
+      uid: decoded.uid,
+      email: typeof decoded.email === 'string' ? decoded.email : '',
+      idToken,
+    };
+  } catch (err) {
+    console.warn('verifyIdToken failed:', err instanceof Error ? err.message : err);
+    res.status(401).json({ error: 'Your session expired. Please sign in again.' });
+    return null;
+  }
+}
 
 const ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
@@ -130,8 +179,10 @@ function toFsFields(obj: Record<string, unknown>): Record<string, FsValue> {
   return fields;
 }
 
-async function fsGetDoc(docPath: string): Promise<Record<string, unknown> | null> {
-  const res = await fetch(`${firestoreBaseUrl()}/documents/${docPath}`);
+async function fsGetDoc(docPath: string, idToken?: string): Promise<Record<string, unknown> | null> {
+  const res = await fetch(`${firestoreBaseUrl()}/documents/${docPath}`, {
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+  });
   if (res.status === 404) return null;
   if (!res.ok) {
     const text = await res.text();
@@ -141,7 +192,7 @@ async function fsGetDoc(docPath: string): Promise<Record<string, unknown> | null
   return parseFsDoc(data);
 }
 
-async function fsBatchGet(docPaths: string[]): Promise<Map<string, Record<string, unknown>>> {
+async function fsBatchGet(docPaths: string[], idToken?: string): Promise<Map<string, Record<string, unknown>>> {
   const result = new Map<string, Record<string, unknown>>();
   if (!docPaths.length) return result;
   const uniquePaths = Array.from(new Set(docPaths));
@@ -152,6 +203,7 @@ async function fsBatchGet(docPaths: string[]): Promise<Map<string, Record<string
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
+        ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
       },
       body: JSON.stringify({
         documents: chunk.map((p) => docName(p)),
@@ -174,11 +226,12 @@ async function fsBatchGet(docPaths: string[]): Promise<Map<string, Record<string
   return result;
 }
 
-async function fsCommit(writes: unknown[]): Promise<void> {
+async function fsCommit(writes: unknown[], idToken?: string): Promise<void> {
   const res = await fetch(`${firestoreBaseUrl()}/documents:commit`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
     },
     body: JSON.stringify({ writes }),
   });
@@ -190,6 +243,7 @@ async function fsCommit(writes: unknown[]): Promise<void> {
 
 async function fsListCollection(
   collectionPath: string,
+  idToken?: string,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
   const out: Array<{ id: string; data: Record<string, unknown> }> = [];
   let pageToken = '';
@@ -197,7 +251,9 @@ async function fsListCollection(
   for (let page = 0; page < 10; page += 1) {
     const qs = new URLSearchParams({ pageSize: '300' });
     if (pageToken) qs.set('pageToken', pageToken);
-    const res = await fetch(`${firestoreBaseUrl()}/documents/${collectionPath}?${qs.toString()}`);
+    const res = await fetch(`${firestoreBaseUrl()}/documents/${collectionPath}?${qs.toString()}`, {
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+    });
     if (res.status === 404) break;
     if (!res.ok) {
       const text = await res.text();
@@ -224,11 +280,13 @@ async function fsListCollection(
 
 async function fsRunQuery(
   structuredQuery: Record<string, unknown>,
+  idToken?: string,
 ): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
   const res = await fetch(`${firestoreBaseUrl()}/documents:runQuery`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
+      ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
     },
     body: JSON.stringify({ structuredQuery }),
   });
@@ -309,7 +367,12 @@ function pruneGuestSessions(): void {
   }
 }
 
-function pickVaultQuestions(categoryId: string, count: number, seedStr?: string): VaultQuestion[] {
+function pickVaultQuestions(
+  categoryId: string,
+  count: number,
+  seedStr?: string,
+  allowSupplement = false,
+): VaultQuestion[] {
   const pool =
     categoryId === 'overall' || categoryId === 'all' || !categoryId
       ? [...TRIVIA_VAULT]
@@ -342,8 +405,8 @@ function pickVaultQuestions(categoryId: string, count: number, seedStr?: string)
     }
   }
 
-  // If requested count exceeds category pool, supplement cleanly with other questions for endless/mastery
-  if (source.length < count && categoryId !== 'overall' && categoryId !== 'all') {
+  // Only supplement with extra categories when explicitly allowed (e.g., Blitz/Survival endurance)
+  if (allowSupplement && source.length < count && categoryId !== 'overall' && categoryId !== 'all') {
     const extras = TRIVIA_VAULT.filter((q) => q.categoryId !== categoryId);
     for (let i = extras.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
@@ -589,10 +652,11 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.post('/api/game/answer', async (req, res) => {
     try {
-      const { uid, sessionId, questionId, selectedIndex, elapsedMs, mode } = req.body || {};
-      if (!isValidId(uid)) {
-        return res.status(400).json({ error: 'Invalid player identifier.' });
-      }
+      const caller = await requireVerifiedUser(req, res);
+      if (!caller) return;
+      const uid = caller.uid;
+
+      const { sessionId, questionId, selectedIndex, elapsedMs, mode } = req.body || {};
       if (!isValidId(sessionId) || !isValidId(questionId)) {
         return res.status(400).json({ error: 'Invalid session or question identifier.' });
       }
@@ -604,10 +668,10 @@ async function startServer() {
       const unlockId = `${uid}_${questionId}`;
 
       // Check if already answered in this session (prevents double-submission)
-      const existingLock = await fsGetDoc(`answerLocks/${lockId}`);
+      const existingLock = await fsGetDoc(`answerLocks/${lockId}`, caller.idToken);
       if (!existingLock) {
         // Check if unlock doc already exists to use update vs create
-        const existingUnlock = await fsGetDoc(`userAnswerUnlocks/${unlockId}`);
+        const existingUnlock = await fsGetDoc(`userAnswerUnlocks/${unlockId}`, caller.idToken);
         const writes: unknown[] = [
           {
             update: {
@@ -649,11 +713,11 @@ async function startServer() {
               },
         ];
 
-        await fsCommit(writes);
+        await fsCommit(writes, caller.idToken);
       }
 
       // Now read question + isolated answer key
-      const docs = await fsBatchGet([`questions/${questionId}`, `questionKeys/${questionId}`]);
+      const docs = await fsBatchGet([`questions/${questionId}`, `questionKeys/${questionId}`], caller.idToken);
       const qDoc = docs.get(`questions/${questionId}`);
       const keyDoc = docs.get(`questionKeys/${questionId}`);
       if (!qDoc || !keyDoc) {
@@ -694,10 +758,11 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.post('/api/game/finish', async (req, res) => {
     try {
-      const { uid, sessionId, mode, categoryId, categoryName, durationSec, questionIds, speedBonusTotal } = req.body || {};
-      if (!isValidId(uid)) {
-        return res.status(400).json({ error: 'Invalid player identifier.' });
-      }
+      const caller = await requireVerifiedUser(req, res);
+      if (!caller) return;
+      const uid = caller.uid;
+
+      const { sessionId, mode, categoryId, categoryName, durationSec, questionIds, speedBonusTotal } = req.body || {};
       const validModes = ['classic', 'blitz', 'mastery', 'survival', 'daily'];
       if (!isValidId(sessionId) || !validModes.includes(mode)) {
         return res.status(400).json({ error: 'Invalid game completion payload.' });
@@ -711,15 +776,24 @@ async function startServer() {
         return res.status(400).json({ error: 'Invalid question identifiers.' });
       }
 
-      // Batch fetch all answerLocks, questions, questionKeys, user profile, and userStats
+      const todayKey = getDateKey();
+
+      // Batch fetch all answerLocks, questions, questionKeys, user profile, userStats, and dailyAttempt
       const fetchPaths = [
         `users/${uid}`,
         `userStats/${uid}`,
+        ...(mode === 'daily' ? [`dailyAttempts/${uid}_${todayKey}`] : []),
         ...cleanQuestionIds.map((qid) => `answerLocks/${uid}_${sessionId}_${qid}`),
         ...cleanQuestionIds.map((qid) => `questions/${qid}`),
         ...cleanQuestionIds.map((qid) => `questionKeys/${qid}`),
       ];
-      const docs = await fsBatchGet(fetchPaths);
+      const docs = await fsBatchGet(fetchPaths, caller.idToken);
+      if (mode === 'daily' && docs.has(`dailyAttempts/${uid}_${todayKey}`)) {
+        return res.status(409).json({
+          error: "You have already completed Today's Challenge! Come back tomorrow for a new set.",
+        });
+      }
+
       const userDoc = docs.get(`users/${uid}`);
       const statsDoc = docs.get(`userStats/${uid}`);
 
@@ -760,7 +834,6 @@ async function startServer() {
       }
 
       // Compute streak & streak freeze logic
-      const todayKey = getDateKey();
       const weekKey = getISOWeekKey();
       const prevDate = String(userDoc?.lastPlayedDate || '');
       let currentStreak = Number(userDoc?.currentStreak || 0);
@@ -922,7 +995,7 @@ async function startServer() {
         });
       }
 
-      await fsCommit(writes);
+      await fsCommit(writes, caller.idToken);
 
       return res.json({
         sessionId,
@@ -950,10 +1023,11 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.post('/api/game/friends-save', async (req, res) => {
     try {
-      const { uid, roomCode, categoryId, categoryName, score, correctCount, totalQuestions, durationSec, saveToken } = req.body || {};
-      if (!isValidId(uid)) {
-        return res.status(400).json({ error: 'Invalid player identifier.' });
-      }
+      const caller = await requireVerifiedUser(req, res);
+      if (!caller) return;
+      const uid = caller.uid;
+
+      const { roomCode, categoryId, categoryName, score, correctCount, totalQuestions, durationSec, saveToken } = req.body || {};
       const expected = signMatchResult({
         uid,
         roomCode: String(roomCode || ''),
@@ -969,7 +1043,7 @@ async function startServer() {
         return res.status(403).json({ error: 'Invalid multiplayer match verification token.' });
       }
 
-      const userDoc = await fsGetDoc(`users/${uid}`);
+      const userDoc = await fsGetDoc(`users/${uid}`, caller.idToken);
 
       const sessionId = `friends_${roomCode}_${uid.slice(0, 8)}_${Date.now().toString(36)}`;
       const safeTotal = Math.max(1, Number(totalQuestions || 1));
@@ -1082,7 +1156,7 @@ async function startServer() {
         });
       }
 
-      await fsCommit(writes);
+      await fsCommit(writes, caller.idToken);
 
       return res.json({ saved: true, xpEarned, newLevel });
     } catch (err) {
@@ -1096,10 +1170,11 @@ async function startServer() {
   // --------------------------------------------------------------------------
   app.post('/api/custom-quizzes/submit', async (req, res) => {
     try {
-      const { uid, quizId, answers, durationSec, participantName: bodyParticipantName, participantAvatar: bodyParticipantAvatar } = req.body || {};
-      if (!isValidId(uid)) {
-        return res.status(400).json({ error: 'Invalid player identifier.' });
-      }
+      const caller = await requireVerifiedUser(req, res);
+      if (!caller) return;
+      const uid = caller.uid;
+
+      const { quizId, answers, durationSec, participantName: bodyParticipantName, participantAvatar: bodyParticipantAvatar } = req.body || {};
       if (!isValidId(quizId)) {
         return res.status(400).json({ error: 'Invalid quiz identifier.' });
       }
@@ -1108,7 +1183,7 @@ async function startServer() {
       }
 
       // 1. Load quiz metadata and ensure it is published
-      const quizDoc = await fsGetDoc(`customQuizzes/${quizId}`);
+      const quizDoc = await fsGetDoc(`customQuizzes/${quizId}`, caller.idToken);
       if (!quizDoc) {
         return res.status(404).json({ error: 'Quiz not found.' });
       }
@@ -1123,34 +1198,24 @@ async function startServer() {
       const maxAttemptsRaw = Number(quizDoc.maxAttempts || 0);
       const effectiveMaxAttempts = !allowRetakes ? 1 : maxAttemptsRaw > 0 ? maxAttemptsRaw : 0;
 
-      // 2. Enforce attempt limit server-side
+      // 2. Enforce attempt limit server-side (single-field uid filter avoids composite index & satisfies rules)
       if (effectiveMaxAttempts > 0) {
-        const previousAttempts = await fsRunQuery({
-          from: [{ collectionId: 'customQuizAttempts' }],
-          where: {
-            compositeFilter: {
-              op: 'AND',
-              filters: [
-                {
-                  fieldFilter: {
-                    field: { fieldPath: 'uid' },
-                    op: 'EQUAL',
-                    value: { stringValue: uid },
-                  },
-                },
-                {
-                  fieldFilter: {
-                    field: { fieldPath: 'quizId' },
-                    op: 'EQUAL',
-                    value: { stringValue: quizId },
-                  },
-                },
-              ],
+        const userAttempts = await fsRunQuery(
+          {
+            from: [{ collectionId: 'customQuizAttempts' }],
+            where: {
+              fieldFilter: {
+                field: { fieldPath: 'uid' },
+                op: 'EQUAL',
+                value: { stringValue: uid },
+              },
             },
+            limit: 300,
           },
-          limit: effectiveMaxAttempts + 1,
-        });
-        if (previousAttempts.length >= effectiveMaxAttempts) {
+          caller.idToken,
+        );
+        const previousForQuiz = userAttempts.filter((row) => String(row.data.quizId || '') === quizId);
+        if (previousForQuiz.length >= effectiveMaxAttempts) {
           return res.status(403).json({
             error: `You have reached the maximum allowed attempts (${effectiveMaxAttempts}) for this quiz.`,
           });
@@ -1158,7 +1223,7 @@ async function startServer() {
       }
 
       // 3. Fetch public questions for the quiz
-      const questionRows = await fsListCollection(`customQuizzes/${quizId}/questions`);
+      const questionRows = await fsListCollection(`customQuizzes/${quizId}/questions`, caller.idToken);
       if (questionRows.length === 0) {
         return res.status(400).json({ error: 'This quiz has no questions yet.' });
       }
@@ -1168,51 +1233,54 @@ async function startServer() {
       const suffix = `${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
       const submissionId = `${uid.slice(0, 16)}_${quizId.slice(0, 24)}_${suffix}`.replace(/[^a-zA-Z0-9_-]/g, '_');
       const unlockId = `${uid}_${quizId}`;
-      const existingUnlock = await fsGetDoc(`customQuizUnlocks/${unlockId}`);
+      const existingUnlock = await fsGetDoc(`customQuizUnlocks/${unlockId}`, caller.idToken);
 
-      await fsCommit([
-        {
-          update: {
-            name: docName(`customQuizSubmissions/${submissionId}`),
-            fields: toFsFields({
-              uid,
-              quizId,
-              questionCount: Math.min(500, questionRows.length),
-            }),
-          },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-        existingUnlock
-          ? {
-              update: {
-                name: docName(`customQuizUnlocks/${unlockId}`),
-                fields: toFsFields({
-                  uid,
-                  quizId,
-                  lastSubmissionId: submissionId,
-                }),
-              },
-              updateMask: { fieldPaths: ['uid', 'quizId', 'lastSubmissionId'] },
-              updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
-            }
-          : {
-              update: {
-                name: docName(`customQuizUnlocks/${unlockId}`),
-                fields: toFsFields({
-                  uid,
-                  quizId,
-                  lastSubmissionId: submissionId,
-                }),
-              },
-              currentDocument: { exists: false },
-              updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
+      await fsCommit(
+        [
+          {
+            update: {
+              name: docName(`customQuizSubmissions/${submissionId}`),
+              fields: toFsFields({
+                uid,
+                quizId,
+                questionCount: Math.min(500, questionRows.length),
+              }),
             },
-      ]);
+            currentDocument: { exists: false },
+            updateTransforms: [{ fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' }],
+          },
+          existingUnlock
+            ? {
+                update: {
+                  name: docName(`customQuizUnlocks/${unlockId}`),
+                  fields: toFsFields({
+                    uid,
+                    quizId,
+                    lastSubmissionId: submissionId,
+                  }),
+                },
+                updateMask: { fieldPaths: ['uid', 'quizId', 'lastSubmissionId'] },
+                updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
+              }
+            : {
+                update: {
+                  name: docName(`customQuizUnlocks/${unlockId}`),
+                  fields: toFsFields({
+                    uid,
+                    quizId,
+                    lastSubmissionId: submissionId,
+                  }),
+                },
+                currentDocument: { exists: false },
+                updateTransforms: [{ fieldPath: 'unlockedAt', setToServerValue: 'REQUEST_TIME' }],
+              },
+        ],
+        caller.idToken,
+      );
 
       // 5. Read isolated answer keys
       const keyPaths = questionRows.map((q) => `customQuizzes/${quizId}/answerKeys/${q.id}`);
-      const keyMap = await fsBatchGet(keyPaths);
+      const keyMap = await fsBatchGet(keyPaths, caller.idToken);
 
       // 6. Score every question strictly server-side
       const answersObj = answers as Record<string, unknown>;
@@ -1325,7 +1393,7 @@ async function startServer() {
       const clampedDuration = Math.max(1, Math.min(28800, Math.round(Number(durationSec) || 10)));
 
       // 7. Load participant display name & avatar
-      const userDoc = await fsGetDoc(`users/${uid}`);
+      const userDoc = await fsGetDoc(`users/${uid}`, caller.idToken);
       const participantName = String(userDoc?.username || bodyParticipantName || 'Participant').slice(0, 50);
       const participantAvatar = String(userDoc?.avatarUrl || bodyParticipantAvatar || '').slice(0, 500);
 
@@ -1337,45 +1405,48 @@ async function startServer() {
       const nextAvgScorePct = Math.min(100, Math.max(0, Math.round(nextScorePctSum / nextAttemptCount)));
 
       // 8. Commit immutable attempt + aggregate quiz metrics
-      await fsCommit([
-        {
-          update: {
-            name: docName(`customQuizAttempts/${attemptId}`),
-            fields: toFsFields({
-              uid,
-              participantName,
-              participantAvatar,
-              quizId,
-              quizTitle: String(quizDoc.title || 'Custom Quiz').slice(0, 120),
-              creatorId: String(quizDoc.creatorId || ''),
-              score,
-              maxScore: safeMaxScore,
-              correctCount,
-              incorrectCount,
-              totalQuestions: Math.min(500, questionRows.length),
-              percentage,
-              passed,
-              durationSec: clampedDuration,
-              leaderboardEnabled: enableLeaderboard,
-              questionResults: questionResultsForDb,
-            }),
+      await fsCommit(
+        [
+          {
+            update: {
+              name: docName(`customQuizAttempts/${attemptId}`),
+              fields: toFsFields({
+                uid,
+                participantName,
+                participantAvatar,
+                quizId,
+                quizTitle: String(quizDoc.title || 'Custom Quiz').slice(0, 120),
+                creatorId: String(quizDoc.creatorId || ''),
+                score,
+                maxScore: safeMaxScore,
+                correctCount,
+                incorrectCount,
+                totalQuestions: Math.min(500, questionRows.length),
+                percentage,
+                passed,
+                durationSec: clampedDuration,
+                leaderboardEnabled: enableLeaderboard,
+                questionResults: questionResultsForDb,
+              }),
+            },
+            currentDocument: { exists: false },
+            updateTransforms: [{ fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' }],
           },
-          currentDocument: { exists: false },
-          updateTransforms: [{ fieldPath: 'completedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-        {
-          update: {
-            name: docName(`customQuizzes/${quizId}`),
-            fields: toFsFields({
-              attemptCount: nextAttemptCount,
-              scorePctSum: nextScorePctSum,
-              avgScorePct: nextAvgScorePct,
-            }),
+          {
+            update: {
+              name: docName(`customQuizzes/${quizId}`),
+              fields: toFsFields({
+                attemptCount: nextAttemptCount,
+                scorePctSum: nextScorePctSum,
+                avgScorePct: nextAvgScorePct,
+              }),
+            },
+            updateMask: { fieldPaths: ['attemptCount', 'scorePctSum', 'avgScorePct'] },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
           },
-          updateMask: { fieldPaths: ['attemptCount', 'scorePctSum', 'avgScorePct'] },
-          updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
-        },
-      ]);
+        ],
+        caller.idToken,
+      );
 
       return res.json({
         attemptId,
@@ -1422,6 +1493,7 @@ async function startServer() {
       String(categoryId || 'overall'),
       Math.min(80, Math.max(5, targetCount)),
       mode === 'daily' ? `daily-${getDateKey()}` : undefined,
+      mode === 'blitz' || mode === 'survival',
     );
     const sessionId = `guest_${crypto.randomBytes(8).toString('hex')}`;
     guestSessions.set(sessionId, {

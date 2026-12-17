@@ -15,7 +15,11 @@ import {
   FileText,
   Info,
   Upload,
+  LogIn,
+  LogOut,
+  MailCheck,
 } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useTheme } from '../contexts/ThemeContext';
 import { useToast } from '../contexts/ToastContext';
@@ -28,17 +32,24 @@ import { Modal } from '../components/ui/Modal';
 import type { AppearanceMode, UserProfile } from '../types/game';
 
 export function SettingsPage() {
+  const navigate = useNavigate();
   const {
     playerId,
+    firebaseUser,
     profile,
+    isGuest,
+    needsEmailVerification,
     guestName,
     guestAvatar,
+    loginWithGoogle,
+    logout,
     updateUserProfile,
     addFriendByCode,
     removeFriendByUid,
   } = useAuth();
   const { settings, setAppearance, setColorTheme, toggleSound, toggleVibration } = useTheme();
   const { showToast } = useToast();
+  const [googleBusy, setGoogleBusy] = useState(false);
 
   // Edit Profile Modal
   const [editOpen, setEditOpen] = useState(false);
@@ -56,16 +67,28 @@ export function SettingsPage() {
   const [legalModal, setLegalModal] = useState<'privacy' | 'terms' | 'about' | null>(null);
 
   useEffect(() => {
-    if (profile?.friends?.length) {
+    if (firebaseUser?.emailVerified && profile?.friends?.length) {
       fetchFriendProfiles(profile.friends).then(setFriendList).catch(() => {});
     } else {
       setFriendList([]);
     }
-  }, [profile?.friends]);
+  }, [firebaseUser?.emailVerified, profile?.friends]);
+
+  const handleGoogleSignIn = async () => {
+    setGoogleBusy(true);
+    try {
+      await loginWithGoogle();
+      showToast('Signed in with Google!', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Google Sign-In failed.', 'error');
+    } finally {
+      setGoogleBusy(false);
+    }
+  };
 
   const openEditProfile = () => {
-    setEditUsername(profile?.username || guestName);
-    setEditAvatar(profile?.avatarUrl || guestAvatar);
+    setEditUsername(profile?.username || firebaseUser?.displayName || guestName);
+    setEditAvatar(profile?.avatarUrl || firebaseUser?.photoURL || guestAvatar);
     setEditOpen(true);
   };
 
@@ -121,19 +144,19 @@ export function SettingsPage() {
     }
   };
 
-  const displayName = profile?.username || guestName;
-  const avatarUrl = profile?.avatarUrl || guestAvatar;
+  const displayName = profile?.username || firebaseUser?.displayName || guestName;
+  const avatarUrl = profile?.avatarUrl || firebaseUser?.photoURL || guestAvatar;
 
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
         <h1 className="font-display text-3xl sm:text-4xl font-bold text-[var(--qm-heading)]">Settings</h1>
         <p className="text-sm text-[var(--qm-secondary)] mt-0.5">
-          Customize your profile, game feedback, light or dark appearance, and colour theme.
+          Customize your account, profile, game feedback, light or dark appearance, and colour theme.
         </p>
       </div>
 
-      {/* 1. PROFILE SECTION */}
+      {/* 1. PROFILE & ACCOUNT SECTION */}
       <section className="qm-card p-6 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4 min-w-0">
@@ -141,11 +164,16 @@ export function SettingsPage() {
             <div className="min-w-0">
               <h2 className="font-display text-2xl font-bold text-[var(--qm-heading)] truncate">{displayName}</h2>
               <p className="text-xs sm:text-sm text-[var(--qm-secondary)] font-mono truncate">
-                Player ID: {playerId}
+                {firebaseUser?.email ? firebaseUser.email : `Guest ID: ${playerId}`}
               </p>
               {profile && (
                 <p className="text-xs font-mono text-[#20BF78] font-bold mt-1">
                   Level {profile.level} · Friend Code: {profile.friendCode}
+                </p>
+              )}
+              {needsEmailVerification && (
+                <p className="text-xs font-bold text-[#FFE681] mt-1 inline-flex items-center gap-1">
+                  <MailCheck className="w-3.5 h-3.5" /> Email not yet verified
                 </p>
               )}
             </div>
@@ -155,7 +183,7 @@ export function SettingsPage() {
             <button
               type="button"
               onClick={openEditProfile}
-              className="qm-btn-tactile min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--qm-primary)] text-[var(--qm-primary-ink)] font-bold text-sm inline-flex items-center gap-2"
+              className="qm-btn-tactile min-h-[44px] px-4 py-2.5 rounded-xl bg-[var(--qm-primary)] text-[var(--qm-primary-ink)] font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
             >
               <Pencil className="w-4 h-4" />
               Edit Profile
@@ -167,14 +195,63 @@ export function SettingsPage() {
                   await navigator.clipboard.writeText(profile.friendCode).catch(() => {});
                   showToast(`Friend code ${profile.friendCode} copied!`, 'success');
                 }}
-                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] text-xs font-bold inline-flex items-center gap-1.5"
+                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Copy className="w-4 h-4" />
                 Copy Code
               </button>
             )}
+            {firebaseUser && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await logout();
+                  showToast('Signed out cleanly.', 'info');
+                }}
+                className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-[var(--qm-surface-alt)] text-[var(--qm-heading)] border border-[var(--qm-border-subtle)] hover:border-[#FB7185] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <LogOut className="w-4 h-4 text-[#FB7185]" />
+                Sign Out
+              </button>
+            )}
           </div>
         </div>
+
+        {/* Account Sign-In / Verification Controls for Guest or Unverified */}
+        {(isGuest || needsEmailVerification) && (
+          <div className="p-4 rounded-2xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="font-bold text-sm text-[var(--qm-heading)]">
+                {needsEmailVerification ? 'Verify Your Email Address' : 'Sign In to Sync Progress & Play with Friends'}
+              </p>
+              <p className="text-xs text-[var(--qm-secondary)] mt-0.5">
+                {needsEmailVerification
+                  ? 'Open your inbox to verify your email, or return to the login screen to resend or check verification.'
+                  : 'Connect your Google or Email account to save XP, add friends, and create custom quizzes.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {isGuest && (
+                <button
+                  type="button"
+                  disabled={googleBusy}
+                  onClick={() => void handleGoogleSignIn()}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  {googleBusy ? 'Connecting...' : 'Continue with Google'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => navigate('/login')}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-[#20BF78] text-white font-extrabold text-xs inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {needsEmailVerification ? 'Verify Account' : 'Email Sign In / Sign Up'}
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Friends Manager */}
         {profile && (
