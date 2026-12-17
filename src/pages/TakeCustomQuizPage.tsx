@@ -271,6 +271,17 @@ export function TakeCustomQuizPage() {
               <>
                 <button
                   type="button"
+                  disabled={isUnpublishedDraft || questions.length === 0}
+                  onClick={() => {
+                    setRunKey((k) => k + 1);
+                    setStarted(true);
+                  }}
+                  className="w-full sm:w-auto px-8 py-3.5 rounded-2xl bg-[#20BF78] text-white font-extrabold text-base hover:brightness-110 transition flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(0,0,0,0.3)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Play className="w-5 h-5 fill-current" /> Play Quiz
+                </button>
+                <button
+                  type="button"
                   disabled={googleBusy || isUnpublishedDraft || questions.length === 0}
                   onClick={async () => {
                     setGoogleBusy(true);
@@ -287,13 +298,13 @@ export function TakeCustomQuizPage() {
                   }}
                   className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#FFFFFF] text-[#07140F] font-extrabold text-base hover:brightness-95 transition flex items-center justify-center gap-2 shadow-[0_4px_0_rgba(0,0,0,0.3)] cursor-pointer disabled:opacity-50"
                 >
-                  <Play className="w-5 h-5 fill-current" />
-                  {googleBusy ? 'Signing In...' : 'Sign In with Google to Start'}
+                  <Play className="w-4 h-4 fill-current" />
+                  {googleBusy ? 'Signing In...' : 'Sign In with Google & Play'}
                 </button>
                 <button
                   type="button"
                   onClick={() => navigate('/login')}
-                  className="w-full sm:w-auto px-6 py-3.5 rounded-2xl bg-[#20BF78] text-white font-extrabold text-base hover:brightness-110 transition cursor-pointer"
+                  className="w-full sm:w-auto px-5 py-3.5 rounded-2xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border)] text-[var(--qm-heading)] font-extrabold text-base hover:border-[#20BF78] transition cursor-pointer"
                 >
                   Email Sign In
                 </button>

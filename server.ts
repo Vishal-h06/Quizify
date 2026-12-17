@@ -1535,11 +1535,89 @@ async function startServer() {
     return res.json({ deleted: true });
   });
 
+  app.post('/api/custom-quizzes/check-answer', async (req, res) => {
+    try {
+      const { quizId, questionId, selectedIndices: rawSelected } = req.body || {};
+      if (!isValidId(quizId) || typeof questionId !== 'string' || !questionId.trim()) {
+        return res.status(400).json({ error: 'Invalid question lookup.' });
+      }
+
+      const store = getStore();
+      const quizDoc = store.customQuizzes[quizId];
+      if (!quizDoc) return res.status(404).json({ error: 'Quiz not found.' });
+
+      if (quizDoc.status !== 'published') {
+        let caller: VerifiedCaller | null = null;
+        try {
+          caller = await verifyBearerCaller(req);
+        } catch {
+          caller = null;
+        }
+        if (!caller || (quizDoc.creatorId !== caller.uid && !isCallerAdmin(caller))) {
+          return res.status(403).json({ error: 'This quiz is not published yet.' });
+        }
+      }
+
+      const qRow = store.customQuizQuestions[quizId]?.[questionId];
+      if (!qRow) return res.status(404).json({ error: 'Question not found.' });
+
+      const keyDoc = store.customQuizKeys[quizId]?.[questionId];
+      const maxOptionCount = Math.max(2, qRow.options.length);
+
+      const correctIndices = Array.from(
+        new Set(
+          (keyDoc?.correctIndices || [])
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < maxOptionCount),
+        ),
+      ).sort((a, b) => a - b);
+
+      const selectedArr = Array.isArray(rawSelected)
+        ? rawSelected
+        : typeof rawSelected === 'number'
+          ? [rawSelected]
+          : [];
+      const selectedIndices = Array.from(
+        new Set(
+          selectedArr
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 0 && n < maxOptionCount),
+        ),
+      ).sort((a, b) => a - b);
+
+      const isCorrect =
+        correctIndices.length > 0 &&
+        selectedIndices.length === correctIndices.length &&
+        selectedIndices.every((val, idx) => val === correctIndices[idx]);
+
+      const showCorrectAnswers = quizDoc.settings.showCorrectAnswers !== false;
+      const showExplanations = quizDoc.settings.showExplanations !== false;
+
+      return res.json({
+        isCorrect,
+        showCorrectAnswers,
+        ...(showCorrectAnswers ? { correctIndices } : {}),
+        ...(showExplanations ? { explanation: String(keyDoc?.explanation || '') } : {}),
+      });
+    } catch (err) {
+      console.error('POST /api/custom-quizzes/check-answer error:', err);
+      return res.status(500).json({ error: 'Could not check your answer.' });
+    }
+  });
+
   app.post('/api/custom-quizzes/submit', async (req, res) => {
     try {
-      const caller = await requireAuthenticatedUser(req, res);
-      if (!caller) return;
-      const uid = caller.uid;
+      let caller: VerifiedCaller | null = null;
+      const authHeader = req.headers.authorization || '';
+      if (authHeader.startsWith('Bearer ')) {
+        try {
+          caller = await verifyBearerCaller(req);
+        } catch (err) {
+          console.warn('verifyIdToken failed on submit:', err instanceof Error ? err.message : err);
+          return res.status(401).json({ error: 'Your session expired. Please sign in again.' });
+        }
+      }
+      const uid = caller?.uid || null;
 
       const { quizId, answers, durationSec, participantName: bodyName, participantAvatar: bodyAvatar } = req.body || {};
       if (!isValidId(quizId)) {
@@ -1560,7 +1638,7 @@ async function startServer() {
       const maxAttemptsRaw = Number(quizDoc.maxAttempts || 0);
       const effectiveMaxAttempts = !allowRetakes ? 1 : maxAttemptsRaw > 0 ? maxAttemptsRaw : 0;
 
-      if (effectiveMaxAttempts > 0) {
+      if (uid && effectiveMaxAttempts > 0) {
         const previousForQuiz = Object.values(store.customQuizAttempts).filter(
           (a) => a.uid === uid && a.quizId === quizId,
         );
@@ -1671,6 +1749,25 @@ async function startServer() {
       const passingPercentage = Math.min(100, Math.max(0, Math.round(Number(quizDoc.passingPercentage || 60))));
       const passed = percentage >= passingPercentage;
       const clampedDuration = Math.max(1, Math.min(28800, Math.round(Number(durationSec) || 10)));
+
+      if (!caller || !uid) {
+        return res.json({
+          attemptId: `guest_${Date.now().toString(36)}_${crypto.randomBytes(3).toString('hex')}`,
+          score,
+          maxScore: safeMaxScore,
+          correctCount,
+          incorrectCount,
+          totalQuestions: questionRows.length,
+          percentage,
+          passed,
+          passingPercentage,
+          durationSec: clampedDuration,
+          showCorrectAnswers,
+          showExplanations,
+          review: reviewForClient,
+          guestUnsaved: true,
+        });
+      }
 
       const userDoc = ensureUserRecord(caller);
       const participantName = String(userDoc.username || bodyName || 'Participant').slice(0, 50);

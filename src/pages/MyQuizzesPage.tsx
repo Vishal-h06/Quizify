@@ -11,6 +11,7 @@ import {
   Lock,
   LogIn,
   PenSquare,
+  Play,
   Plus,
   Rocket,
   Search,
@@ -18,7 +19,6 @@ import {
   Shield,
   Sparkles,
   Trash2,
-  Users,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
@@ -394,9 +394,9 @@ export function MyQuizzesPage() {
                       </span>
                       <Link
                         to={`/quiz/${quiz.shareCode}`}
-                        className="px-4 py-2 rounded-xl bg-[#20BF78] text-white font-extrabold text-xs hover:brightness-110 transition"
+                        className="px-4 py-2 rounded-xl bg-[#20BF78] text-white font-extrabold text-xs hover:brightness-110 transition inline-flex items-center gap-1.5"
                       >
-                        Open Quiz
+                        <Play className="w-3.5 h-3.5 fill-current" /> Play Quiz
                       </Link>
                     </div>
                   </article>
@@ -647,6 +647,15 @@ export function MyQuizzesPage() {
 
                 {/* Card Actions */}
                 <div className="px-4 pb-4 pt-2 border-t border-[var(--qm-border-subtle)] space-y-2">
+                  {quiz.status === 'published' && (
+                    <Link
+                      to={`/quiz/${quiz.shareCode}`}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#20BF78] text-white font-extrabold text-xs sm:text-sm hover:brightness-110 transition flex items-center justify-center gap-1.5 shadow-[0_3px_0_rgba(0,0,0,0.28)]"
+                    >
+                      <Play className="w-4 h-4 fill-current" /> Play Quiz
+                    </Link>
+                  )}
+
                   <div className="grid grid-cols-3 gap-2">
                     <Link
                       to={`/edit-quiz/${quiz.id}`}
@@ -699,14 +708,6 @@ export function MyQuizzesPage() {
                     >
                       <Copy className="w-3.5 h-3.5" /> Duplicate
                     </button>
-                    {quiz.status === 'published' && (
-                      <Link
-                        to={`/quiz/${quiz.shareCode}`}
-                        className="text-xs font-bold text-[#20BF78] hover:underline flex items-center gap-1"
-                      >
-                        <Users className="w-3.5 h-3.5" /> Open Live
-                      </Link>
-                    )}
                     <button
                       type="button"
                       disabled={busy}

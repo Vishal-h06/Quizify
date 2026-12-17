@@ -314,5 +314,13 @@ export interface CustomQuizSubmitResponse {
   showExplanations: boolean;
   review: CustomQuizReviewedQuestion[];
   isPreview?: boolean;
+  guestUnsaved?: boolean;
+}
+
+export interface CustomQuizCheckAnswerResponse {
+  isCorrect: boolean;
+  showCorrectAnswers: boolean;
+  correctIndices?: number[];
+  explanation?: string;
 }
 

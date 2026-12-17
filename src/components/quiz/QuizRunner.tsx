@@ -14,10 +14,15 @@ import {
   XCircle,
 } from 'lucide-react';
 import { sanitizeImageUrl } from '../../lib/constants';
-import { formatSecondsCompact, submitCustomQuizAttempt } from '../../services/customQuizService';
+import {
+  checkCustomQuizAnswer,
+  formatSecondsCompact,
+  submitCustomQuizAttempt,
+} from '../../services/customQuizService';
 import { useToast } from '../../contexts/ToastContext';
 import type {
   CustomQuiz,
+  CustomQuizCheckAnswerResponse,
   CustomQuizQuestion,
   CustomQuizQuestionWithKey,
   CustomQuizReviewedQuestion,
@@ -87,6 +92,8 @@ export function QuizRunner({
   const [currentIdx, setCurrentIdx] = useState(0);
   // Answers keyed by questionId -> original option indices
   const [answers, setAnswers] = useState<Record<string, number[]>>({});
+  const [checkedAnswers, setCheckedAnswers] = useState<Record<string, CustomQuizCheckAnswerResponse>>({});
+  const [checkingQuestionId, setCheckingQuestionId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<CustomQuizSubmitResponse | null>(null);
   const startedAtRef = useRef<number>(Date.now());
@@ -260,21 +267,78 @@ export function QuizRunner({
     }
   }, [initialTime, result, submitting, timeLeft, timerEnabled, timerMode, totalQuestions]);
 
+  const verifyQuestionAnswer = useCallback(
+    async (qId: string, selectedIndices: number[]) => {
+      if (checkedAnswers[qId] || checkingQuestionId === qId || selectedIndices.length === 0) return;
+
+      if (isPreview) {
+        const keyMap = new Map<string, CustomQuizQuestionWithKey>();
+        (previewQuestionsWithKeys || []).forEach((item) => keyMap.set(item.questionId || item.id, item));
+        const full = keyMap.get(qId);
+        const correctIndices = [...(full?.correctIndices || [0])].sort((a, b) => a - b);
+        const normalizedSel = [...selectedIndices].sort((a, b) => a - b);
+        const isCorrect =
+          correctIndices.length > 0 &&
+          normalizedSel.length === correctIndices.length &&
+          normalizedSel.every((v, idx) => v === correctIndices[idx]);
+        setCheckedAnswers((prev) => ({
+          ...prev,
+          [qId]: {
+            isCorrect,
+            showCorrectAnswers: quiz.settings.showCorrectAnswers,
+            correctIndices: quiz.settings.showCorrectAnswers ? correctIndices : undefined,
+            explanation: quiz.settings.showExplanations ? full?.explanation || '' : undefined,
+          },
+        }));
+        return;
+      }
+
+      setCheckingQuestionId(qId);
+      try {
+        const feedback = await checkCustomQuizAnswer({
+          quizId: quiz.id,
+          questionId: qId,
+          selectedIndices,
+        });
+        setCheckedAnswers((prev) => ({ ...prev, [qId]: feedback }));
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Could not check answer.', 'error');
+      } finally {
+        setCheckingQuestionId((curr) => (curr === qId ? null : curr));
+      }
+    },
+    [
+      checkedAnswers,
+      checkingQuestionId,
+      isPreview,
+      previewQuestionsWithKeys,
+      quiz.id,
+      quiz.settings.showCorrectAnswers,
+      quiz.settings.showExplanations,
+      showToast,
+    ],
+  );
+
   const toggleOption = (originalOptionIndex: number) => {
     if (!currentItem || result || submitting) return;
     const q = currentItem.question;
     const qId = q.questionId || q.id;
+    if (checkedAnswers[qId] || checkingQuestionId === qId) return;
 
-    setAnswers((prev) => {
-      const existing = prev[qId] || [];
-      if (q.type === 'multiple_select') {
+    if (q.type === 'multiple_select') {
+      setAnswers((prev) => {
+        const existing = prev[qId] || [];
         const next = existing.includes(originalOptionIndex)
           ? existing.filter((i) => i !== originalOptionIndex)
           : [...existing, originalOptionIndex].sort((a, b) => a - b);
         return { ...prev, [qId]: next };
-      }
-      return { ...prev, [qId]: [originalOptionIndex] };
-    });
+      });
+      return;
+    }
+
+    const nextSelection = [originalOptionIndex];
+    setAnswers((prev) => ({ ...prev, [qId]: nextSelection }));
+    void verifyQuestionAnswer(qId, nextSelection);
   };
 
   if (totalQuestions === 0) {
@@ -320,6 +384,12 @@ export function QuizRunner({
             >
               Exit Preview
             </button>
+          </div>
+        )}
+
+        {result.guestUnsaved && (
+          <div className="rounded-2xl bg-[var(--qm-surface-alt)] text-[var(--qm-text)] border border-[var(--qm-border)] px-4 py-3 text-xs sm:text-sm font-bold text-center">
+            Played as Guest — sign in with Google or email next time to save your score to the quiz leaderboard.
           </div>
         )}
 
@@ -493,6 +563,18 @@ export function QuizRunner({
                   })}
                 </div>
 
+                {!rev.isCorrect && result.showCorrectAnswers && rev.correctIndices && rev.correctIndices.length > 0 && (
+                  <div className="rounded-xl bg-[#20BF78]/15 border border-[#20BF78]/50 px-4 py-2.5 text-sm text-[var(--qm-heading)]">
+                    <span className="font-extrabold text-[#20BF78]">Correct Answer: </span>
+                    <span className="font-bold">
+                      {rev.correctIndices
+                        .map((cIdx) => q.options[cIdx])
+                        .filter((val): val is string => Boolean(val))
+                        .join(', ')}
+                    </span>
+                  </div>
+                )}
+
                 {result.showExplanations && rev.explanation && (
                   <div className="rounded-xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] px-4 py-3 text-sm text-[var(--qm-text)]">
                     <span className="font-extrabold text-[#FFE681]">Explanation: </span>
@@ -513,10 +595,22 @@ export function QuizRunner({
   const q = currentItem.question;
   const qId = q.questionId || q.id;
   const selectedForCurrent = answers[qId] || [];
+  const checkedForCurrent = checkedAnswers[qId];
+  const isCheckingCurrent = checkingQuestionId === qId;
   const isMultiSelect = q.type === 'multiple_select';
   const progressPct = Math.round(((currentIdx + 1) / totalQuestions) * 100);
   const timerUrgent = timerEnabled && timeLeft <= 10;
   const safeQuestionImage = sanitizeImageUrl(q.imageUrl);
+
+  const correctDisplayItems = checkedForCurrent?.showCorrectAnswers
+    ? currentItem.optionOrder
+        .map((origIdx, dispIdx) => ({
+          origIdx,
+          letter: String.fromCharCode(65 + dispIdx),
+          text: q.options[origIdx],
+        }))
+        .filter((item) => checkedForCurrent.correctIndices?.includes(item.origIdx))
+    : [];
 
   return (
     <div className="space-y-5">
@@ -618,35 +712,141 @@ export function QuizRunner({
             const isSelected = selectedForCurrent.includes(originalIdx);
             const letter = String.fromCharCode(65 + displayIdx);
 
+            const isCorrectOpt = Boolean(
+              checkedForCurrent?.showCorrectAnswers &&
+                checkedForCurrent.correctIndices?.includes(originalIdx),
+            );
+            const isWrongPicked = Boolean(
+              checkedForCurrent && isSelected && !checkedForCurrent.isCorrect && !isCorrectOpt,
+            );
+
+            let cardTone =
+              'border-[var(--qm-border-subtle)] bg-[var(--qm-surface-alt)] text-[var(--qm-text)] hover:border-[var(--qm-border)]';
+            let badgeTone =
+              'bg-[var(--qm-surface)] border-[var(--qm-border-subtle)] text-[var(--qm-heading)]';
+
+            if (checkedForCurrent) {
+              if (isCorrectOpt || (isSelected && checkedForCurrent.isCorrect)) {
+                cardTone =
+                  'border-[#20BF78] bg-[#20BF78]/20 text-[var(--qm-heading)] shadow-[0_4px_0_rgba(32,191,120,0.35)]';
+                badgeTone = 'bg-[#20BF78] border-[#20BF78] text-white';
+              } else if (isWrongPicked) {
+                cardTone =
+                  'border-[#FB7185] bg-[#FB7185]/20 text-[var(--qm-heading)] shadow-[0_4px_0_rgba(251,113,133,0.35)]';
+                badgeTone = 'bg-[#FB7185] border-[#FB7185] text-white';
+              } else {
+                cardTone =
+                  'border-[var(--qm-border-subtle)] bg-[var(--qm-surface-alt)] text-[var(--qm-secondary)] opacity-60';
+              }
+            } else if (isSelected) {
+              cardTone =
+                'border-[#20BF78] bg-[#20BF78]/20 text-[var(--qm-heading)] shadow-[0_4px_0_rgba(32,191,120,0.4)]';
+              badgeTone = 'bg-[#20BF78] border-[#20BF78] text-white';
+            }
+
             return (
               <button
                 key={`${qId}-${originalIdx}`}
                 type="button"
+                disabled={Boolean(checkedForCurrent) || isCheckingCurrent}
                 onClick={() => toggleOption(originalIdx)}
-                className={`w-full text-left p-4 rounded-2xl border-2 transition flex items-start gap-3 cursor-pointer ${
-                  isSelected
-                    ? 'border-[#20BF78] bg-[#20BF78]/20 text-[var(--qm-heading)] shadow-[0_4px_0_rgba(32,191,120,0.4)]'
-                    : 'border-[var(--qm-border-subtle)] bg-[var(--qm-surface-alt)] text-[var(--qm-text)] hover:border-[var(--qm-border)]'
-                }`}
+                className={`w-full text-left p-4 rounded-2xl border-2 transition flex items-start gap-3 ${
+                  checkedForCurrent || isCheckingCurrent ? 'cursor-default' : 'cursor-pointer'
+                } ${cardTone}`}
               >
                 <span
                   className={`shrink-0 w-7 h-7 flex items-center justify-center text-xs font-black border ${
                     isMultiSelect ? 'rounded-lg' : 'rounded-full'
-                  } ${
-                    isSelected
-                      ? 'bg-[#20BF78] border-[#20BF78] text-white'
-                      : 'bg-[var(--qm-surface)] border-[var(--qm-border-subtle)] text-[var(--qm-heading)]'
-                  }`}
+                  } ${badgeTone}`}
                 >
-                  {isSelected && isMultiSelect ? '✓' : letter}
+                  {checkedForCurrent && isWrongPicked
+                    ? '✕'
+                    : checkedForCurrent && isCorrectOpt
+                      ? '✓'
+                      : isSelected && isMultiSelect
+                        ? '✓'
+                        : letter}
                 </span>
-                <span className="font-semibold text-sm sm:text-base leading-snug pt-0.5 break-words">
+                <span className="font-semibold text-sm sm:text-base leading-snug pt-0.5 break-words flex-1">
                   {optText}
                 </span>
+                {checkedForCurrent && isCorrectOpt && (
+                  <span className="shrink-0 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-lg bg-[#20BF78]/25 text-[#20BF78] border border-[#20BF78]/50">
+                    Correct
+                  </span>
+                )}
+                {checkedForCurrent && isWrongPicked && (
+                  <span className="shrink-0 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-lg bg-[#FB7185]/25 text-[#FB7185] border border-[#FB7185]/50">
+                    Wrong
+                  </span>
+                )}
               </button>
             );
           })}
         </div>
+
+        {/* Multiple-select explicit check button */}
+        {isMultiSelect && selectedForCurrent.length > 0 && !checkedForCurrent && (
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={isCheckingCurrent}
+              onClick={() => void verifyQuestionAnswer(qId, selectedForCurrent)}
+              className="px-4 py-2 rounded-xl bg-[#FFE681] text-[#17150A] font-extrabold text-xs sm:text-sm hover:brightness-105 transition cursor-pointer disabled:opacity-60"
+            >
+              {isCheckingCurrent ? 'Checking...' : 'Check Answer'}
+            </button>
+          </div>
+        )}
+
+        {isCheckingCurrent && (
+          <div className="rounded-2xl bg-[var(--qm-surface-alt)] border border-[var(--qm-border-subtle)] px-4 py-3 text-xs font-extrabold text-[var(--qm-secondary)]">
+            Checking your answer...
+          </div>
+        )}
+
+        {/* Instant Answer Feedback (shows Correct Answer if wrong) */}
+        {checkedForCurrent && (
+          <div
+            className={`rounded-2xl border-2 px-4 py-3.5 space-y-1.5 ${
+              checkedForCurrent.isCorrect
+                ? 'bg-[#20BF78]/15 border-[#20BF78]/60'
+                : 'bg-[#FB7185]/15 border-[#FB7185]/60'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {checkedForCurrent.isCorrect ? (
+                <>
+                  <CheckCircle2 className="w-5 h-5 text-[#20BF78] shrink-0" />
+                  <span className="font-display text-base font-extrabold text-[#20BF78]">
+                    Correct! +{q.points} pts
+                  </span>
+                </>
+              ) : (
+                <>
+                  <XCircle className="w-5 h-5 text-[#FB7185] shrink-0" />
+                  <span className="font-display text-base font-extrabold text-[#FB7185]">
+                    Incorrect!
+                  </span>
+                </>
+              )}
+            </div>
+
+            {!checkedForCurrent.isCorrect && correctDisplayItems.length > 0 && (
+              <p className="text-sm font-bold text-[var(--qm-heading)]">
+                <span className="text-[#20BF78] font-extrabold">Correct Answer: </span>
+                {correctDisplayItems.map((item) => `${item.letter}. ${item.text}`).join(' , ')}
+              </p>
+            )}
+
+            {checkedForCurrent.explanation && (
+              <p className="text-xs sm:text-sm text-[var(--qm-text)] leading-relaxed">
+                <span className="font-extrabold text-[#FFE681]">Explanation: </span>
+                {checkedForCurrent.explanation}
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Navigation Controls */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--qm-border-subtle)]">
@@ -708,6 +908,7 @@ export function QuizRunner({
           <div className="flex flex-wrap gap-2">
             {deck.map((item, idx) => {
               const id = item.question.questionId || item.question.id;
+              const checkedItem = checkedAnswers[id];
               const hasAns = (answers[id]?.length || 0) > 0;
               const isCurrent = idx === currentIdx;
               return (
@@ -718,9 +919,13 @@ export function QuizRunner({
                   className={`w-9 h-9 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
                     isCurrent
                       ? 'bg-[#FFE681] text-[#17150A] border-[#E8E4D5]'
-                      : hasAns
-                        ? 'bg-[#20BF78]/25 text-[#20BF78] border-[#20BF78]'
-                        : 'bg-[var(--qm-surface-alt)] text-[var(--qm-secondary)] border-[var(--qm-border-subtle)] hover:border-[var(--qm-border)]'
+                      : checkedItem
+                        ? checkedItem.isCorrect
+                          ? 'bg-[#20BF78]/25 text-[#20BF78] border-[#20BF78]'
+                          : 'bg-[#FB7185]/25 text-[#FB7185] border-[#FB7185]'
+                        : hasAns
+                          ? 'bg-[#20BF78]/25 text-[#20BF78] border-[#20BF78]'
+                          : 'bg-[var(--qm-surface-alt)] text-[var(--qm-secondary)] border-[var(--qm-border-subtle)] hover:border-[var(--qm-border)]'
                   }`}
                 >
                   {idx + 1}

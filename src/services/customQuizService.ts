@@ -3,6 +3,7 @@ import { getStoredPlayerName } from '../lib/playerIdentity';
 import type {
   CustomQuiz,
   CustomQuizAttempt,
+  CustomQuizCheckAnswerResponse,
   CustomQuizQuestion,
   CustomQuizQuestionType,
   CustomQuizQuestionWithKey,
@@ -289,6 +290,27 @@ export async function deleteCustomQuiz(quizId: string): Promise<void> {
   if (!res.ok) throw new Error(data.error || 'Could not delete quiz.');
 }
 
+export async function checkCustomQuizAnswer(params: {
+  quizId: string;
+  questionId: string;
+  selectedIndices: number[];
+}): Promise<CustomQuizCheckAnswerResponse> {
+  const authHeaders = await getOptionalAuthHeaders();
+  const res = await fetch('/api/custom-quizzes/check-answer', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || 'Could not check answer.');
+  }
+  return data as CustomQuizCheckAnswerResponse;
+}
+
 export async function submitCustomQuizAttempt(params: {
   quizId: string;
   answers: Record<string, number[]>;
@@ -297,19 +319,19 @@ export async function submitCustomQuizAttempt(params: {
   participantAvatar?: string;
 }): Promise<CustomQuizSubmitResponse> {
   const user = auth?.currentUser;
-  if (!user) {
-    throw new Error('Please sign in with Google or your account before submitting this quiz.');
-  }
-  const headers = await getAuthHeaders();
+  const authHeaders = await getOptionalAuthHeaders();
   const res = await fetch('/api/custom-quizzes/submit', {
     method: 'POST',
-    headers,
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders,
+    },
     body: JSON.stringify({
       ...params,
-      participantName: params.participantName || user.displayName || getStoredPlayerName(),
+      participantName: params.participantName || user?.displayName || getStoredPlayerName(),
     }),
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     throw new Error(data.error || 'Could not submit quiz answers.');
   }
